@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -91,6 +92,8 @@ fun DuplicatesScreen(
     onCleanReviewedDuplicates: () -> Unit,
     onToggleManualDelete: (Long) -> Unit,
     onSelectAllExceptOneToSave: (Long, List<RawContactRecord>) -> Unit,
+    onSelectAllVisibleForDelete: (List<RawContactRecord>) -> Unit,
+    onDeselectVisibleFromDelete: (List<RawContactRecord>) -> Unit,
     onClearManualSelection: () -> Unit,
     onDeleteManuallyMarked: () -> Unit,
     onGrantPermissions: () -> Unit,
@@ -401,6 +404,64 @@ fun DuplicatesScreen(
                                 selectedLabelColor = EmeraldBright
                             )
                         )
+                    }
+                }
+
+                if (filteredManualContacts.isNotEmpty()) {
+                    val selectedVisibleCount = filteredManualContacts.count {
+                        it.rawContactId in uiState.manualDeleteRawIds
+                    }
+                    val allVisibleSelected = selectedVisibleCount == filteredManualContacts.size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (selectedVisibleCount > 0) {
+                                "$selectedVisibleCount / ${filteredManualContacts.size} selected"
+                            } else {
+                                "Showing ${filteredManualContacts.size} contacts"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selectedVisibleCount > 0) CoralDelete else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (allVisibleSelected) {
+                                    onDeselectVisibleFromDelete(filteredManualContacts)
+                                } else {
+                                    onSelectAllVisibleForDelete(filteredManualContacts)
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("select_all_storage_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (allVisibleSelected) EmeraldPrimary else CoralDelete.copy(alpha = 0.6f)
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SelectAll,
+                                contentDescription = null,
+                                tint = if (allVisibleSelected) EmeraldBright else CoralDelete,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (allVisibleSelected) {
+                                    "Deselect All"
+                                } else {
+                                    "Select All (${filteredManualContacts.size})"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (allVisibleSelected) EmeraldBright else CoralDelete
+                            )
+                        }
                     }
                 }
 

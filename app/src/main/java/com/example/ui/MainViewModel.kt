@@ -358,6 +358,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(manualDeleteRawIds = emptySet(), manualSavedRawId = null) }
     }
 
+    fun selectAllVisibleForDelete(visibleList: List<RawContactRecord>) {
+        if (visibleList.isEmpty()) return
+        val visibleIds = visibleList.map { it.rawContactId }
+        _uiState.update { state ->
+            val updated = state.manualDeleteRawIds.toMutableSet().apply { addAll(visibleIds) }
+            state.copy(
+                manualDeleteRawIds = updated,
+                manualSavedRawId = null,
+                statusBannerMessage = "Selected all ${visibleIds.size} contacts in current view for deletion.",
+                statusBannerIsError = false
+            )
+        }
+    }
+
+    fun deselectVisibleFromDelete(visibleList: List<RawContactRecord>) {
+        if (visibleList.isEmpty()) return
+        val visibleIds = visibleList.map { it.rawContactId }.toSet()
+        _uiState.update { state ->
+            val updated = state.manualDeleteRawIds - visibleIds
+            val nextSaved = if (state.manualSavedRawId in visibleIds) null else state.manualSavedRawId
+            state.copy(
+                manualDeleteRawIds = updated,
+                manualSavedRawId = nextSaved
+            )
+        }
+    }
+
     fun deleteManuallyMarkedContacts() {
         val toDelete = _uiState.value.manualDeleteRawIds.toList()
         if (toDelete.isEmpty() || _uiState.value.isScanning) return

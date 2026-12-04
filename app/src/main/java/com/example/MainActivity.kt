@@ -323,6 +323,8 @@ fun AutoContactCleanerRoot(
                             onCleanReviewedDuplicates = viewModel::cleanReviewedDuplicates,
                             onToggleManualDelete = viewModel::toggleManualDelete,
                             onSelectAllExceptOneToSave = viewModel::selectAllExceptOneToSave,
+                            onSelectAllVisibleForDelete = viewModel::selectAllVisibleForDelete,
+                            onDeselectVisibleFromDelete = viewModel::deselectVisibleFromDelete,
                             onClearManualSelection = viewModel::clearManualSelection,
                             onDeleteManuallyMarked = viewModel::deleteManuallyMarkedContacts,
                             onGrantPermissions = requestAllPermissions,
