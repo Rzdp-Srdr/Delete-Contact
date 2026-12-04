@@ -30,6 +30,9 @@ data class CleanerSettingsState(
     val lastDuplicatesDetected: Int = 0,
     val totalDuplicatesRemoved: Int = 0,
     val lastRunRemovedCount: Int = 0,
+    val lastRunTargetCount: Int = 0,
+    val lastRunTotalBefore: Int = 0,
+    val lastRunRemainingAfter: Int = 0,
     val nextScheduledRunMs: Long = 0L,
     val excludedContactIds: Set<Long> = emptySet()
 )
@@ -52,6 +55,9 @@ class CleanerPreferencesRepository(private val context: Context) {
         val LAST_DUPLICATES_DETECTED = intPreferencesKey("last_duplicates_detected")
         val TOTAL_DUPLICATES_REMOVED = intPreferencesKey("total_duplicates_removed")
         val LAST_RUN_REMOVED_COUNT = intPreferencesKey("last_run_removed_count")
+        val LAST_RUN_TARGET_COUNT = intPreferencesKey("last_run_target_count")
+        val LAST_RUN_TOTAL_BEFORE = intPreferencesKey("last_run_total_before")
+        val LAST_RUN_REMAINING_AFTER = intPreferencesKey("last_run_remaining_after")
         val NEXT_SCHEDULED_RUN_MS = longPreferencesKey("next_scheduled_run_ms")
         val EXCLUDED_CONTACT_IDS = stringSetPreferencesKey("excluded_contact_ids")
     }
@@ -77,6 +83,9 @@ class CleanerPreferencesRepository(private val context: Context) {
             lastDuplicatesDetected = prefs[Keys.LAST_DUPLICATES_DETECTED] ?: 0,
             totalDuplicatesRemoved = prefs[Keys.TOTAL_DUPLICATES_REMOVED] ?: 0,
             lastRunRemovedCount = prefs[Keys.LAST_RUN_REMOVED_COUNT] ?: 0,
+            lastRunTargetCount = prefs[Keys.LAST_RUN_TARGET_COUNT] ?: 0,
+            lastRunTotalBefore = prefs[Keys.LAST_RUN_TOTAL_BEFORE] ?: 0,
+            lastRunRemainingAfter = prefs[Keys.LAST_RUN_REMAINING_AFTER] ?: 0,
             nextScheduledRunMs = prefs[Keys.NEXT_SCHEDULED_RUN_MS] ?: 0L,
             excludedContactIds = excluded
         )
@@ -116,6 +125,8 @@ class CleanerPreferencesRepository(private val context: Context) {
         totalContacts: Int,
         duplicatesDetected: Int,
         removedInThisRun: Int,
+        targetToCleanInThisRun: Int = 0,
+        totalContactsBeforeClean: Int = totalContacts,
         scanTimestampMs: Long
     ) {
         context.cleanerDataStore.edit { prefs ->
@@ -126,6 +137,9 @@ class CleanerPreferencesRepository(private val context: Context) {
                 val prevTotal = prefs[Keys.TOTAL_DUPLICATES_REMOVED] ?: 0
                 prefs[Keys.TOTAL_DUPLICATES_REMOVED] = prevTotal + removedInThisRun
                 prefs[Keys.LAST_RUN_REMOVED_COUNT] = removedInThisRun
+                prefs[Keys.LAST_RUN_TARGET_COUNT] = targetToCleanInThisRun.coerceAtLeast(removedInThisRun)
+                prefs[Keys.LAST_RUN_TOTAL_BEFORE] = totalContactsBeforeClean.coerceAtLeast(totalContacts)
+                prefs[Keys.LAST_RUN_REMAINING_AFTER] = totalContacts
             }
         }
     }

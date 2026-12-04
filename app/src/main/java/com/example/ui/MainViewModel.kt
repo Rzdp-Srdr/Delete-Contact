@@ -32,6 +32,8 @@ data class MainUiState(
     val isIgnoringBatteryOptimizations: Boolean = false,
     val isScanning: Boolean = false,
     val scanProgress: Float = 0f,
+    val cleaningProgress: com.example.data.CleaningProgress? = null,
+    val lastCleanOutcome: com.example.data.CleanOutcomeSummary? = null,
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val storageBreakdown: List<StorageSourceSummary> = emptyList(),
     val allRawContacts: List<RawContactRecord> = emptyList(),
@@ -102,16 +104,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshContactsSnapshot() {
         if (!hasContactsPermission() || _uiState.value.isScanning) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true, scanProgress = 0.1f) }
+            _uiState.update {
+                it.copy(
+                    isScanning = true,
+                    scanProgress = 0.1f,
+                    cleaningProgress = null
+                )
+            }
             runCatching {
                 cleanerEngine.scanOnly { progress ->
-                    _uiState.update { it.copy(scanProgress = progress) }
+                    _uiState.update {
+                        it.copy(
+                            scanProgress = progress.fraction,
+                            cleaningProgress = progress
+                        )
+                    }
                 }
             }.onSuccess { result ->
                 _uiState.update { state ->
                     state.copy(
                         isScanning = false,
                         scanProgress = 1f,
+                        cleaningProgress = null,
                         duplicateGroups = result.duplicateGroups,
                         storageBreakdown = result.storageBreakdown,
                         allRawContacts = result.allRawContacts,
@@ -125,6 +139,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isScanning = false,
                         scanProgress = 0f,
+                        cleaningProgress = null,
                         statusBannerMessage = "Scan failed: ${err.localizedMessage ?: "Unable to read contacts"}",
                         statusBannerIsError = true
                     )
@@ -151,6 +166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isScanning = true,
                     scanProgress = 0.08f,
+                    cleaningProgress = null,
                     statusBannerMessage = null,
                     statusBannerIsError = false
                 )
@@ -158,24 +174,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             runCatching {
                 cleanerEngine.scanAndClean(cleanDuplicates = autoClean) { progress ->
-                    _uiState.update { it.copy(scanProgress = progress) }
+                    _uiState.update {
+                        it.copy(
+                            scanProgress = progress.fraction,
+                            cleaningProgress = progress
+                        )
+                    }
                 }
             }.onSuccess { result ->
                 if (result.duplicatesRemovedCount > 0 && _uiState.value.settings.notificationsEnabled) {
-                    notifier.notifyDuplicatesCleaned(result.duplicatesRemovedCount)
+                    notifier.notifyDuplicatesCleaned(
+                        removedCount = result.duplicatesRemovedCount,
+                        targetCount = result.detectedBeforeCleanCount,
+                        totalContactsBefore = result.totalContactsBefore
+                    )
+                }
+                val outcome = if (result.duplicatesRemovedCount > 0) {
+                    com.example.data.CleanOutcomeSummary(
+                        cleanedCount = result.duplicatesRemovedCount,
+                        targetCount = result.detectedBeforeCleanCount,
+                        totalContactsBefore = result.totalContactsBefore,
+                        remainingContacts = result.totalContacts,
+                        actionLabel = "duplicate entries"
+                    )
+                } else {
+                    _uiState.value.lastCleanOutcome
                 }
                 val message = when {
                     result.duplicatesRemovedCount > 0 ->
-                        "Duplicate contacts detected and cleaned successfully. ${result.duplicatesRemovedCount} removed."
+                        "Cleaned ${result.duplicatesRemovedCount} out of ${result.detectedBeforeCleanCount} duplicates (from ${result.totalContactsBefore} contacts • ${result.totalContacts} remaining)."
                     result.duplicatesDetectedCount > 0 && !autoClean ->
-                        "Found ${result.duplicatesDetectedCount} duplicate entries ready for your review."
+                        "Found ${result.duplicatesDetectedCount} duplicate entries out of ${result.totalContacts} contacts ready for your review."
                     else ->
-                        "Scan complete. No duplicate contacts found across ${result.totalContacts} contacts."
+                        "Scan complete. 0 duplicates found out of ${result.totalContacts} contacts."
                 }
                 _uiState.update {
                     it.copy(
                         isScanning = false,
                         scanProgress = 1f,
+                        cleaningProgress = null,
+                        lastCleanOutcome = outcome,
                         duplicateGroups = result.duplicateGroups,
                         storageBreakdown = result.storageBreakdown,
                         allRawContacts = result.allRawContacts,
@@ -190,6 +228,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isScanning = false,
                         scanProgress = 0f,
+                        cleaningProgress = null,
                         statusBannerMessage = "Could not complete scan: ${err.localizedMessage ?: "Unknown error"}",
                         statusBannerIsError = true
                     )
@@ -236,25 +275,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (groups.isEmpty() || _uiState.value.isScanning) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true, scanProgress = 0.3f) }
+            _uiState.update { it.copy(isScanning = true, scanProgress = 0.1f, cleaningProgress = null) }
             runCatching {
-                val removed = cleanerEngine.cleanSelectedGroups(groups)
-                if (removed > 0 && _uiState.value.settings.notificationsEnabled) {
-                    notifier.notifyDuplicatesCleaned(removed)
+                val outcome = cleanerEngine.cleanSelectedGroups(groups) { progress ->
+                    _uiState.update {
+                        it.copy(
+                            scanProgress = progress.fraction * 0.8f,
+                            cleaningProgress = progress
+                        )
+                    }
+                }
+                if (outcome.cleanedCount > 0 && _uiState.value.settings.notificationsEnabled) {
+                    notifier.notifyDuplicatesCleaned(
+                        removedCount = outcome.cleanedCount,
+                        targetCount = outcome.targetCount,
+                        totalContactsBefore = outcome.totalContactsBefore
+                    )
                 }
                 val refreshed = cleanerEngine.scanOnly { p ->
-                    _uiState.update { it.copy(scanProgress = 0.5f + p * 0.5f) }
+                    _uiState.update {
+                        it.copy(scanProgress = 0.8f + p.fraction * 0.2f)
+                    }
                 }
-                removed to refreshed
-            }.onSuccess { (removed, refreshed) ->
+                outcome to refreshed
+            }.onSuccess { (outcome, refreshed) ->
                 _uiState.update {
                     it.copy(
                         isScanning = false,
                         scanProgress = 1f,
+                        cleaningProgress = null,
+                        lastCleanOutcome = outcome,
                         duplicateGroups = refreshed.duplicateGroups,
                         storageBreakdown = refreshed.storageBreakdown,
                         allRawContacts = refreshed.allRawContacts,
-                        statusBannerMessage = "Merged details and removed $removed duplicate contact entries.",
+                        statusBannerMessage = "Cleaned ${outcome.cleanedCount} out of ${outcome.targetCount} duplicates (from ${outcome.totalContactsBefore} contacts • ${outcome.remainingContacts} remaining).",
                         statusBannerIsError = false
                     )
                 }
@@ -262,6 +316,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isScanning = false,
+                        cleaningProgress = null,
                         statusBannerMessage = "Cleanup failed: ${err.localizedMessage ?: "Unknown error"}",
                         statusBannerIsError = true
                     )
@@ -308,27 +363,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (toDelete.isEmpty() || _uiState.value.isScanning) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true, scanProgress = 0.35f) }
+            _uiState.update { it.copy(isScanning = true, scanProgress = 0.1f, cleaningProgress = null) }
             runCatching {
-                val removed = cleanerEngine.deleteMarkedContacts(toDelete)
-                if (removed > 0 && _uiState.value.settings.notificationsEnabled) {
-                    notifier.notifyDuplicatesCleaned(removed)
+                val outcome = cleanerEngine.deleteMarkedContacts(toDelete) { progress ->
+                    _uiState.update {
+                        it.copy(
+                            scanProgress = progress.fraction * 0.8f,
+                            cleaningProgress = progress
+                        )
+                    }
+                }
+                if (outcome.cleanedCount > 0 && _uiState.value.settings.notificationsEnabled) {
+                    notifier.notifyDuplicatesCleaned(
+                        removedCount = outcome.cleanedCount,
+                        targetCount = outcome.targetCount,
+                        totalContactsBefore = outcome.totalContactsBefore
+                    )
                 }
                 val refreshed = cleanerEngine.scanOnly { p ->
-                    _uiState.update { it.copy(scanProgress = 0.5f + p * 0.5f) }
+                    _uiState.update {
+                        it.copy(scanProgress = 0.8f + p.fraction * 0.2f)
+                    }
                 }
-                removed to refreshed
-            }.onSuccess { (removed, refreshed) ->
+                outcome to refreshed
+            }.onSuccess { (outcome, refreshed) ->
                 _uiState.update {
                     it.copy(
                         isScanning = false,
                         scanProgress = 1f,
+                        cleaningProgress = null,
+                        lastCleanOutcome = outcome,
                         duplicateGroups = refreshed.duplicateGroups,
                         storageBreakdown = refreshed.storageBreakdown,
                         allRawContacts = refreshed.allRawContacts,
                         manualDeleteRawIds = emptySet(),
                         manualSavedRawId = null,
-                        statusBannerMessage = "Deleted $removed marked contact entries.",
+                        statusBannerMessage = "Cleaned ${outcome.cleanedCount} out of ${outcome.targetCount} marked contacts (from ${outcome.totalContactsBefore} contacts • ${outcome.remainingContacts} remaining).",
                         statusBannerIsError = false
                     )
                 }
@@ -336,6 +406,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isScanning = false,
+                        cleaningProgress = null,
                         statusBannerMessage = "Delete failed: ${err.localizedMessage ?: "Unknown error"}",
                         statusBannerIsError = true
                     )

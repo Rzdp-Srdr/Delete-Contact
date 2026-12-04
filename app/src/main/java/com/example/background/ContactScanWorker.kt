@@ -45,7 +45,11 @@ class ContactScanWorker(
                         cleanDuplicates = settings.autoCleanEnabled
                     )
                     if (result.duplicatesRemovedCount > 0 && settings.notificationsEnabled) {
-                        app.notifier.notifyDuplicatesCleaned(result.duplicatesRemovedCount)
+                        app.notifier.notifyDuplicatesCleaned(
+                            removedCount = result.duplicatesRemovedCount,
+                            targetCount = result.detectedBeforeCleanCount,
+                            totalContactsBefore = result.totalContactsBefore
+                        )
                     }
                 }
             }

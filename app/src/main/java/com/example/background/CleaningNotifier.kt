@@ -33,7 +33,11 @@ class CleaningNotifier(private val context: Context) {
         }
     }
 
-    fun notifyDuplicatesCleaned(removedCount: Int) {
+    fun notifyDuplicatesCleaned(
+        removedCount: Int,
+        targetCount: Int = removedCount,
+        totalContactsBefore: Int = 0
+    ) {
         if (removedCount <= 0) return
         ensureChannel()
 
@@ -55,14 +59,18 @@ class CleaningNotifier(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val noun = if (removedCount == 1) "duplicate entry" else "duplicate entries"
+        val scopeText = if (totalContactsBefore > 0) {
+            "Cleaned $removedCount out of $targetCount duplicates (from $totalContactsBefore contacts)."
+        } else {
+            "Cleaned $removedCount out of $targetCount duplicate entries automatically."
+        }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification_shield)
             .setContentTitle(context.getString(R.string.notification_cleaned_title))
-            .setContentText("$removedCount $noun removed automatically.")
+            .setContentText(scopeText)
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("$removedCount $noun removed automatically while keeping your primary contact details safe.")
+                    .bigText("$scopeText Your primary contact details were preserved safely.")
             )
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)

@@ -36,7 +36,11 @@ class AutoCleanerApplication : Application() {
                 if (settings.backgroundMonitoringEnabled && settings.autoScanOnChangeEnabled && hasContactsPermission()) {
                     val result = cleanerEngine.scanAndClean(cleanDuplicates = settings.autoCleanEnabled)
                     if (result.duplicatesRemovedCount > 0 && settings.notificationsEnabled) {
-                        notifier.notifyDuplicatesCleaned(result.duplicatesRemovedCount)
+                        notifier.notifyDuplicatesCleaned(
+                            removedCount = result.duplicatesRemovedCount,
+                            targetCount = result.detectedBeforeCleanCount,
+                            totalContactsBefore = result.totalContactsBefore
+                        )
                     }
                 }
             }

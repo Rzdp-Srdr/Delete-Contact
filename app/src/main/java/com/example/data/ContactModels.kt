@@ -85,13 +85,31 @@ data class StorageSourceSummary(
     val count: Int
 )
 
+data class CleaningProgress(
+    val phaseLabel: String,
+    val cleanedCount: Int,
+    val targetCount: Int,
+    val totalContacts: Int,
+    val fraction: Float
+)
+
+data class CleanOutcomeSummary(
+    val cleanedCount: Int,
+    val targetCount: Int,
+    val totalContactsBefore: Int,
+    val remainingContacts: Int,
+    val actionLabel: String
+)
+
 data class ScanResult(
     val totalContacts: Int,
+    val totalContactsBefore: Int,
     val totalRawContacts: Int,
     val duplicateGroups: List<DuplicateGroup>,
     val storageBreakdown: List<StorageSourceSummary>,
     val allRawContacts: List<RawContactRecord>,
     val duplicatesDetectedCount: Int,
+    val detectedBeforeCleanCount: Int,
     val duplicatesRemovedCount: Int,
     val scanTimestampMs: Long
 )

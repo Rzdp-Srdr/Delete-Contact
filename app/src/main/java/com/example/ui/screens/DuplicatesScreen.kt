@@ -67,8 +67,10 @@ import com.example.data.DuplicateGroup
 import com.example.data.PreferredKeepRule
 import com.example.data.RawContactRecord
 import com.example.ui.MainUiState
+import com.example.ui.components.CleanOutcomeSummaryCard
 import com.example.ui.components.CleanerCard
 import com.example.ui.components.PermissionRequiredCard
+import com.example.ui.components.ScanProgressBanner
 import com.example.ui.components.StatusBanner
 import com.example.ui.components.StorageSourceBadge
 import com.example.ui.theme.CoralDelete
@@ -183,6 +185,29 @@ fun DuplicatesScreen(
                         isError = uiState.statusBannerIsError,
                         onDismiss = onDismissBanner
                     )
+                }
+            }
+
+            if (uiState.isScanning) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    ScanProgressBanner(
+                        isScanning = true,
+                        progress = uiState.scanProgress,
+                        cleaningProgress = uiState.cleaningProgress
+                    )
+                }
+            } else {
+                val outcome = uiState.lastCleanOutcome
+                if (outcome != null && outcome.cleanedCount > 0) {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        CleanOutcomeSummaryCard(
+                            cleanedCount = outcome.cleanedCount,
+                            targetCount = outcome.targetCount,
+                            totalContactsBefore = outcome.totalContactsBefore,
+                            remainingContacts = outcome.remainingContacts,
+                            actionLabel = outcome.actionLabel
+                        )
+                    }
                 }
             }
 

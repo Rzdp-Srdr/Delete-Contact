@@ -352,7 +352,8 @@ fun StatusBanner(
 @Composable
 fun ScanProgressBanner(
     isScanning: Boolean,
-    progress: Float
+    progress: Float,
+    cleaningProgress: com.example.data.CleaningProgress? = null
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
@@ -377,14 +378,31 @@ fun ScanProgressBanner(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Scanning Contacts Provider…",
+                    text = cleaningProgress?.phaseLabel ?: "Scanning Contacts Provider…",
                     style = MaterialTheme.typography.titleSmall,
-                    color = EmeraldBright
+                    color = EmeraldBright,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(modifier = Modifier.width(8.dp))
+                val rightBadge = if (cleaningProgress != null && cleaningProgress.targetCount > 0) {
+                    "${cleaningProgress.cleanedCount} / ${cleaningProgress.targetCount} • ${(animatedProgress * 100).toInt()}%"
+                } else {
+                    "${(animatedProgress * 100).toInt()}%"
+                }
                 Text(
-                    text = "${(animatedProgress * 100).toInt()}%",
+                    text = rightBadge,
                     style = MaterialTheme.typography.labelMedium,
                     color = EmeraldBright
+                )
+            }
+            if (cleaningProgress != null && cleaningProgress.totalContacts > 0) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Out of ${cleaningProgress.totalContacts} total contacts on device",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -398,5 +416,73 @@ fun ScanProgressBanner(
                 trackColor = NavyBorder
             )
         }
+    }
+}
+
+@Composable
+fun CleanOutcomeSummaryCard(
+    cleanedCount: Int,
+    targetCount: Int,
+    totalContactsBefore: Int,
+    remainingContacts: Int,
+    actionLabel: String = "duplicate entries",
+    modifier: Modifier = Modifier
+) {
+    if (cleanedCount <= 0) return
+    val safeTarget = targetCount.coerceAtLeast(cleanedCount).coerceAtLeast(1)
+    val ratio = (cleanedCount.toFloat() / safeTarget.toFloat()).coerceIn(0f, 1f)
+
+    CleanerCard(
+        modifier = modifier.testTag("clean_outcome_summary_card"),
+        containerColor = EmeraldSurfaceTint.copy(alpha = 0.55f),
+        borderColor = EmeraldPrimary.copy(alpha = 0.45f)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = "Cleanup breakdown",
+                    tint = EmeraldBright,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "Cleaned $cleanedCount out of $safeTarget $actionLabel",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = EmeraldBright,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = "${(ratio * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = EmeraldBright
+            )
+        }
+        if (totalContactsBefore > 0) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Out of $totalContactsBefore total contacts • $remainingContacts remaining",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        LinearProgressIndicator(
+            progress = { ratio },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape),
+            color = EmeraldBright,
+            trackColor = NavyBorder
+        )
     }
 }

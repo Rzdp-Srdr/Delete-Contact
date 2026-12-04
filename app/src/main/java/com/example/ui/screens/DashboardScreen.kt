@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.ScanFrequencyOption
 import com.example.ui.MainUiState
 import com.example.ui.components.BatteryExemptionCard
+import com.example.ui.components.CleanOutcomeSummaryCard
 import com.example.ui.components.CleanerCard
 import com.example.ui.components.MetricStatCard
 import com.example.ui.components.PermissionRequiredCard
@@ -285,7 +286,8 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.height(14.dp))
                         ScanProgressBanner(
                             isScanning = uiState.isScanning,
-                            progress = uiState.scanProgress
+                            progress = uiState.scanProgress,
+                            cleaningProgress = uiState.cleaningProgress
                         )
                         if (uiState.isScanning) {
                             Spacer(modifier = Modifier.height(12.dp))
@@ -335,6 +337,30 @@ fun DashboardScreen(
                 }
             }
 
+            // Last Clean Summary ("Cleaned X out of Y • out of Z total contacts")
+            val activeOutcome = uiState.lastCleanOutcome
+            if (activeOutcome != null && activeOutcome.cleanedCount > 0) {
+                item {
+                    CleanOutcomeSummaryCard(
+                        cleanedCount = activeOutcome.cleanedCount,
+                        targetCount = activeOutcome.targetCount,
+                        totalContactsBefore = activeOutcome.totalContactsBefore,
+                        remainingContacts = activeOutcome.remainingContacts,
+                        actionLabel = activeOutcome.actionLabel
+                    )
+                }
+            } else if (settings.lastRunRemovedCount > 0) {
+                item {
+                    CleanOutcomeSummaryCard(
+                        cleanedCount = settings.lastRunRemovedCount,
+                        targetCount = settings.lastRunTargetCount.coerceAtLeast(settings.lastRunRemovedCount),
+                        totalContactsBefore = settings.lastRunTotalBefore,
+                        remainingContacts = settings.lastRunRemainingAfter.takeIf { it > 0 } ?: settings.lastTotalContacts,
+                        actionLabel = "duplicate entries"
+                    )
+                }
+            }
+
             // 2x2 Dashboard Metrics Grid
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -366,7 +392,11 @@ fun DashboardScreen(
                         MetricStatCard(
                             title = "Duplicates Removed",
                             value = settings.totalDuplicatesRemoved.toString(),
-                            subtitle = if (settings.lastRunRemovedCount > 0) "Last run: ${settings.lastRunRemovedCount}" else "Cumulative total",
+                            subtitle = if (settings.lastRunRemovedCount > 0) {
+                                "Last: ${settings.lastRunRemovedCount}/${settings.lastRunTargetCount.coerceAtLeast(settings.lastRunRemovedCount)} of ${settings.lastRunTotalBefore.takeIf { it > 0 } ?: settings.lastTotalContacts}"
+                            } else {
+                                "Cumulative total"
+                            },
                             icon = Icons.Filled.AutoDelete,
                             accentColor = EmeraldBright,
                             modifier = Modifier.weight(1f)
