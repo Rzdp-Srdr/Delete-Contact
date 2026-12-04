@@ -103,6 +103,7 @@ fun DuplicatesScreen(
     onSaveEditedContact: (ContactEditDraft) -> Unit,
     onOpenPhoneContact: (Long) -> Unit,
     onOpenSyncSettings: () -> Unit,
+    onOpenTelegram: () -> Unit,
     onGrantPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -218,7 +219,11 @@ fun DuplicatesScreen(
                             remainingContacts = outcome.remainingContacts,
                             lockedCount = outcome.lockedCount,
                             actionLabel = outcome.actionLabel,
-                            onOpenSyncSettings = onOpenSyncSettings
+                            failureReason = outcome.failureReason,
+                            lockedSources = outcome.lockedSources,
+                            onOpenSyncSettings = onOpenSyncSettings,
+                            onOpenAppPermissions = onOpenAppSettings,
+                            onOpenTelegram = onOpenTelegram
                         )
                     }
                 }

@@ -322,9 +322,9 @@ class ContactsProviderRepository(private val context: Context) {
     }
 
     /**
-     * Deletes [chunkIds] cleanly without letting one read-only/OS-locked raw contact poison the
-     * rest of the batch. Tries standard RawContacts delete, Contacts lookup delete, and
-     * CALLER_IS_SYNCADAPTER fallback, then verifies actual removal from active RawContacts.
+     * Deletes [chunkIds] aggressively across all Android Contacts Provider & SIM pathways without
+     * letting one OS-locked entry poison the rest of the batch. Captures any concrete OS failure
+     * reason (e.g., SecurityException on read-only sync accounts) for user feedback.
      */
     fun deleteRawContactsWithFallback(
         chunkIds: List<Long>,
@@ -336,6 +336,16 @@ class ContactsProviderRepository(private val context: Context) {
 
         val distinctChunk = chunkIds.distinct()
         val anyReadOnly = distinctChunk.any { rawLookup[it]?.isReadOnly == true }
+        var firstFailureReason: String? = null
+
+        fun captureError(throwable: Throwable?) {
+            if (firstFailureReason == null && throwable != null) {
+                val simple = throwable::class.java.simpleName
+                val msg = throwable.localizedMessage?.takeIf { it.isNotBlank() } ?: "Operation rejected by OS"
+                firstFailureReason = "$simple: $msg"
+                Log.w(TAG, "Contact delete attempt failed: $firstFailureReason", throwable)
+            }
+        }
 
         // Fast batch path only when none are known read-only
         if (!anyReadOnly && distinctChunk.size > 1) {
@@ -344,10 +354,12 @@ class ContactsProviderRepository(private val context: Context) {
                 val uri = ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, rawId)
                 ops.add(ContentProviderOperation.newDelete(uri).build())
             }
-            val batchSucceeded = runCatching {
+            val batchResult = runCatching {
                 resolver.applyBatch(ContactsContract.AUTHORITY, ops)
-            }.isSuccess
-            if (batchSucceeded) {
+            }
+            if (batchResult.isFailure) {
+                captureError(batchResult.exceptionOrNull())
+            } else {
                 val stillActive = filterStillActiveRawIds(distinctChunk)
                 if (stillActive.isEmpty()) {
                     return DeleteBatchResult(
@@ -357,6 +369,10 @@ class ContactsProviderRepository(private val context: Context) {
                 }
             }
         }
+
+        val lookupKeysByContactId = loadLookupKeysByContactId(
+            distinctChunk.mapNotNull { rawLookup[it]?.contactId }.distinct()
+        )
 
         // Per-item multi-strategy fallback so one OS-locked item never blocks others
         val deletedIds = LinkedHashSet<Long>()
@@ -368,65 +384,178 @@ class ContactsProviderRepository(private val context: Context) {
                 continue
             }
 
-            // Strategy 1: Standard RawContacts URI delete (keeps Google Cloud Sync removal intact)
+            val record = rawLookup[rawId]
+            val accountName = record?.storageLocation?.accountName
+            val accountType = record?.storageLocation?.accountType
             val stdUri = ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, rawId)
+            val idWhere = "${ContactsContract.RawContacts._ID} = ?"
+            val idArgs = arrayOf(rawId.toString())
+
+            // Strategy 1: Standard RawContacts appended-ID delete (preserves Google sync deletions)
             runCatching { resolver.delete(stdUri, null, null) }
+                .onFailure(::captureError)
             if (!isRawContactActive(rawId)) {
                 deletedIds.add(rawId)
                 continue
             }
 
-            // Strategy 2: Aggregated Contacts.CONTENT_URI delete if all siblings are also targeted
-            val record = rawLookup[rawId]
+            // Strategy 2: Standard RawContacts selection delete (_id = ?)
+            runCatching { resolver.delete(ContactsContract.RawContacts.CONTENT_URI, idWhere, idArgs) }
+                .onFailure(::captureError)
+            if (!isRawContactActive(rawId)) {
+                deletedIds.add(rawId)
+                continue
+            }
+
+            // Strategy 3: Aggregated Contacts Lookup URI / Contact URI delete when all siblings are targeted
             if (record != null) {
                 val siblings = rawByContactId[record.contactId].orEmpty()
-                val allSiblingsTargeted = siblings.all { it.rawContactId in allTargetRawIds }
+                val actualActiveSiblings = queryActiveRawIdsForContact(record.contactId)
+                val allSiblingsTargeted = siblings.all { it.rawContactId in allTargetRawIds } &&
+                    actualActiveSiblings.all { it in allTargetRawIds }
+
                 if (allSiblingsTargeted) {
+                    val lookupKey = lookupKeysByContactId[record.contactId]
+                    if (!lookupKey.isNullOrBlank()) {
+                        val lookupUri = ContactsContract.Contacts.getLookupUri(record.contactId, lookupKey)
+                        if (lookupUri != null) {
+                            runCatching { resolver.delete(lookupUri, null, null) }
+                                .onFailure(::captureError)
+                            if (!isRawContactActive(rawId)) {
+                                deletedIds.add(rawId)
+                                continue
+                            }
+                        }
+                    }
                     val contactUri = ContentUris.withAppendedId(
                         ContactsContract.Contacts.CONTENT_URI,
                         record.contactId
                     )
                     runCatching { resolver.delete(contactUri, null, null) }
+                        .onFailure(::captureError)
                     if (!isRawContactActive(rawId)) {
                         deletedIds.add(rawId)
                         continue
                     }
+                } else {
+                    // Split this raw contact from kept siblings via AggregationExceptions, then try lookup delete
+                    val otherSiblings = actualActiveSiblings.filter { it != rawId }
+                    if (otherSiblings.isNotEmpty()) {
+                        setAggregationException(
+                            rawId = rawId,
+                            otherRawIds = otherSiblings,
+                            type = ContactsContract.AggregationExceptions.TYPE_KEEP_SEPARATE
+                        )
+                        val splitContactId = queryContactIdForRaw(rawId)
+                        if (splitContactId != null && splitContactId != record.contactId) {
+                            val splitLookupKey = loadLookupKeysByContactId(listOf(splitContactId))[splitContactId]
+                            val splitUri = if (!splitLookupKey.isNullOrBlank()) {
+                                ContactsContract.Contacts.getLookupUri(splitContactId, splitLookupKey)
+                            } else {
+                                ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, splitContactId)
+                            }
+                            if (splitUri != null) {
+                                runCatching { resolver.delete(splitUri, null, null) }
+                                    .onFailure(::captureError)
+                            }
+                        }
+                        if (!isRawContactActive(rawId)) {
+                            deletedIds.add(rawId)
+                            continue
+                        } else {
+                            // Restore automatic aggregation if OS still blocked deletion
+                            setAggregationException(
+                                rawId = rawId,
+                                otherRawIds = otherSiblings,
+                                type = ContactsContract.AggregationExceptions.TYPE_AUTOMATIC
+                            )
+                        }
+                    }
                 }
             }
 
-            // Strategy 3: For non-Google / stubborn / third-party entries, attempt clearing read-only
-            // flag and deleting via CALLER_IS_SYNCADAPTER=true
-            val isGoogle = record?.storageLocation?.type == StorageSourceType.GOOGLE
-            if (!isGoogle) {
-                val syncRawUri = stdUri.buildUpon()
-                    .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
-                    .build()
-
-                runCatching {
-                    val cv = ContentValues().apply {
-                        put(ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY, 0)
-                    }
-                    resolver.update(syncRawUri, cv, null, null)
+            // Strategy 4: CALLER_IS_SYNCADAPTER=true via RawContacts.CONTENT_URI + selection (with & without account params)
+            val syncBaseBuilder = ContactsContract.RawContacts.CONTENT_URI.buildUpon()
+                .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            val syncNoAccountUri = syncBaseBuilder.build()
+            val syncWithAccountUri = syncBaseBuilder.apply {
+                if (!accountName.isNullOrBlank()) {
+                    appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_NAME, accountName)
                 }
+                if (!accountType.isNullOrBlank()) {
+                    appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_TYPE, accountType)
+                }
+            }.build()
 
-                runCatching { resolver.delete(syncRawUri, null, null) }
+            if (!accountType.isNullOrBlank()) {
+                runCatching { resolver.delete(syncWithAccountUri, idWhere, idArgs) }
+                    .onFailure(::captureError)
                 if (!isRawContactActive(rawId)) {
                     deletedIds.add(rawId)
                     continue
                 }
+            }
 
-                // Attempt deleting Data rows for this rawContactId via syncadapter URI, then RawContact
-                val syncDataUri = ContactsContract.Data.CONTENT_URI.buildUpon()
-                    .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
-                    .build()
-                runCatching {
-                    resolver.delete(
-                        syncDataUri,
-                        "${ContactsContract.Data.RAW_CONTACT_ID} = ?",
-                        arrayOf(rawId.toString())
-                    )
-                    resolver.delete(syncRawUri, null, null)
+            runCatching { resolver.delete(syncNoAccountUri, idWhere, idArgs) }
+                .onFailure(::captureError)
+            if (!isRawContactActive(rawId)) {
+                deletedIds.add(rawId)
+                continue
+            }
+
+            // Strategy 5: CALLER_IS_SYNCADAPTER=true on appended-ID URI (+ optional account params)
+            val syncIdUri = stdUri.buildUpon()
+                .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+                .apply {
+                    if (!accountName.isNullOrBlank()) {
+                        appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_NAME, accountName)
+                    }
+                    if (!accountType.isNullOrBlank()) {
+                        appendQueryParameter(ContactsContract.RawContacts.ACCOUNT_TYPE, accountType)
+                    }
                 }
+                .build()
+
+            runCatching {
+                val cv = ContentValues().apply {
+                    put(ContactsContract.RawContacts.RAW_CONTACT_IS_READ_ONLY, 0)
+                }
+                resolver.update(syncIdUri, cv, null, null)
+            }.onFailure(::captureError)
+
+            runCatching { resolver.delete(syncIdUri, null, null) }
+                .onFailure(::captureError)
+            if (!isRawContactActive(rawId)) {
+                deletedIds.add(rawId)
+                continue
+            }
+
+            // Strategy 6: Purge child Data rows via CALLER_IS_SYNCADAPTER=true, then mark DELETED=1 & remove RawContact
+            val syncDataUri = ContactsContract.Data.CONTENT_URI.buildUpon()
+                .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+                .build()
+            runCatching {
+                resolver.delete(
+                    syncDataUri,
+                    "${ContactsContract.Data.RAW_CONTACT_ID} = ?",
+                    idArgs
+                )
+                resolver.delete(syncNoAccountUri, idWhere, idArgs)
+                resolver.delete(stdUri, null, null)
+            }.onFailure(::captureError)
+            if (!isRawContactActive(rawId)) {
+                deletedIds.add(rawId)
+                continue
+            }
+
+            // Strategy 7: Direct SIM ICC phonebook deletion for SIM contacts (content://icc/adn)
+            val isSim = record?.storageLocation?.type == StorageSourceType.SIM ||
+                accountType?.contains("sim", ignoreCase = true) == true ||
+                accountType?.contains("icc", ignoreCase = true) == true
+            if (isSim && record != null) {
+                deleteFromSimIcc(record)
+                runCatching { resolver.delete(syncNoAccountUri, idWhere, idArgs) }
+                runCatching { resolver.delete(stdUri, null, null) }
                 if (!isRawContactActive(rawId)) {
                     deletedIds.add(rawId)
                     continue
@@ -436,7 +565,15 @@ class ContactsProviderRepository(private val context: Context) {
             lockedIds.add(rawId)
         }
 
-        return DeleteBatchResult(deletedRawIds = deletedIds, lockedRawIds = lockedIds)
+        return DeleteBatchResult(
+            deletedRawIds = deletedIds,
+            lockedRawIds = lockedIds,
+            failureReason = if (lockedIds.isNotEmpty()) {
+                firstFailureReason ?: "ContactsProvider returned 0 rows (account read-only or OS protected)"
+            } else {
+                null
+            }
+        )
     }
 
     fun deleteRawContacts(rawContactIds: List<Long>): Int {
@@ -459,16 +596,15 @@ class ContactsProviderRepository(private val context: Context) {
 
     /**
      * Saves in-app contact edits (display name, phones, emails, organization, notes) directly
-     * into the device Contacts Provider.
+     * into the device Contacts Provider, retrying with CALLER_IS_SYNCADAPTER if marked read-only.
      */
     fun updateRawContact(draft: ContactEditDraft): Result<Unit> {
-        return runCatching {
+        val buildOps: (android.net.Uri) -> ArrayList<ContentProviderOperation> = { dataUri ->
             val rawId = draft.rawContactId
             val ops = ArrayList<ContentProviderOperation>()
 
-            // Replace StructuredName with edited display name
             ops.add(
-                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                ContentProviderOperation.newDelete(dataUri)
                     .withSelection(
                         "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                         arrayOf(
@@ -480,7 +616,7 @@ class ContactsProviderRepository(private val context: Context) {
             )
             if (draft.displayName.isNotBlank()) {
                 ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    ContentProviderOperation.newInsert(dataUri)
                         .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                         .withValue(
                             ContactsContract.Data.MIMETYPE,
@@ -494,9 +630,8 @@ class ContactsProviderRepository(private val context: Context) {
                 )
             }
 
-            // Replace Phone rows
             ops.add(
-                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                ContentProviderOperation.newDelete(dataUri)
                     .withSelection(
                         "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                         arrayOf(
@@ -508,7 +643,7 @@ class ContactsProviderRepository(private val context: Context) {
             )
             draft.phones.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { number ->
                 ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    ContentProviderOperation.newInsert(dataUri)
                         .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                         .withValue(
                             ContactsContract.Data.MIMETYPE,
@@ -523,9 +658,8 @@ class ContactsProviderRepository(private val context: Context) {
                 )
             }
 
-            // Replace Email rows
             ops.add(
-                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                ContentProviderOperation.newDelete(dataUri)
                     .withSelection(
                         "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                         arrayOf(
@@ -537,7 +671,7 @@ class ContactsProviderRepository(private val context: Context) {
             )
             draft.emails.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { email ->
                 ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    ContentProviderOperation.newInsert(dataUri)
                         .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                         .withValue(
                             ContactsContract.Data.MIMETYPE,
@@ -552,9 +686,8 @@ class ContactsProviderRepository(private val context: Context) {
                 )
             }
 
-            // Replace Organization row
             ops.add(
-                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                ContentProviderOperation.newDelete(dataUri)
                     .withSelection(
                         "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                         arrayOf(
@@ -566,7 +699,7 @@ class ContactsProviderRepository(private val context: Context) {
             )
             if (draft.organization.isNotBlank()) {
                 ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    ContentProviderOperation.newInsert(dataUri)
                         .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                         .withValue(
                             ContactsContract.Data.MIMETYPE,
@@ -580,9 +713,8 @@ class ContactsProviderRepository(private val context: Context) {
                 )
             }
 
-            // Replace Note row
             ops.add(
-                ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                ContentProviderOperation.newDelete(dataUri)
                     .withSelection(
                         "${ContactsContract.Data.RAW_CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                         arrayOf(
@@ -594,7 +726,7 @@ class ContactsProviderRepository(private val context: Context) {
             )
             if (draft.notes.isNotBlank()) {
                 ops.add(
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    ContentProviderOperation.newInsert(dataUri)
                         .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                         .withValue(
                             ContactsContract.Data.MIMETYPE,
@@ -605,9 +737,142 @@ class ContactsProviderRepository(private val context: Context) {
                 )
             }
 
-            resolver.applyBatch(ContactsContract.AUTHORITY, ops)
+            ops
+        }
+
+        val stdResult = runCatching {
+            resolver.applyBatch(ContactsContract.AUTHORITY, buildOps(ContactsContract.Data.CONTENT_URI))
             Unit
         }
+        if (stdResult.isSuccess) return stdResult
+
+        val syncDataUri = ContactsContract.Data.CONTENT_URI.buildUpon()
+            .appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true")
+            .build()
+        return runCatching {
+            resolver.applyBatch(ContactsContract.AUTHORITY, buildOps(syncDataUri))
+            Unit
+        }
+    }
+
+    private fun deleteFromSimIcc(record: RawContactRecord) {
+        val candidateUris = listOf(
+            "content://icc/adn",
+            "content://icc/adn/subId/0",
+            "content://icc/adn/subId/1",
+            "content://icc/adn/subId/2"
+        )
+        val nameVariants = listOfNotNull(
+            record.displayName.takeIf { it.isNotBlank() }?.replace("'", "''")
+        )
+        val numberVariants = record.phones.flatMap { p ->
+            listOf(p.number, p.normalized).map { it.replace("'", "''") }.filter { it.isNotBlank() }
+        }.distinct()
+
+        for (uriString in candidateUris) {
+            val uri = android.net.Uri.parse(uriString)
+            for (name in nameVariants) {
+                for (num in numberVariants) {
+                    runCatching {
+                        resolver.delete(uri, "tag='$name' AND number='$num'", null)
+                    }
+                    runCatching {
+                        resolver.delete(uri, "name='$name' AND number='$num'", null)
+                    }
+                }
+            }
+            for (num in numberVariants) {
+                runCatching {
+                    resolver.delete(uri, "number='$num'", null)
+                }
+            }
+        }
+    }
+
+    private fun loadLookupKeysByContactId(contactIds: List<Long>): Map<Long, String> {
+        if (contactIds.isEmpty()) return emptyMap()
+        val map = HashMap<Long, String>()
+        contactIds.chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = chunk.map { it.toString() }.toTypedArray()
+            runCatching {
+                resolver.query(
+                    ContactsContract.Contacts.CONTENT_URI,
+                    arrayOf(ContactsContract.Contacts._ID, ContactsContract.Contacts.LOOKUP_KEY),
+                    "${ContactsContract.Contacts._ID} IN ($placeholders)",
+                    args,
+                    null
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(ContactsContract.Contacts._ID)
+                    val keyIdx = cursor.getColumnIndex(ContactsContract.Contacts.LOOKUP_KEY)
+                    while (cursor.moveToNext()) {
+                        if (idIdx >= 0 && keyIdx >= 0) {
+                            val id = cursor.getLong(idIdx)
+                            val key = cursor.getString(keyIdx)
+                            if (!key.isNullOrBlank()) {
+                                map[id] = key
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    private fun queryActiveRawIdsForContact(contactId: Long): List<Long> {
+        val list = mutableListOf<Long>()
+        runCatching {
+            resolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(ContactsContract.RawContacts._ID),
+                "${ContactsContract.RawContacts.CONTACT_ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+                arrayOf(contactId.toString()),
+                null
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(ContactsContract.RawContacts._ID)
+                while (cursor.moveToNext()) {
+                    if (idx >= 0) list.add(cursor.getLong(idx))
+                }
+            }
+        }
+        return list
+    }
+
+    private fun queryContactIdForRaw(rawContactId: Long): Long? {
+        return runCatching {
+            resolver.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(ContactsContract.RawContacts.CONTACT_ID),
+                "${ContactsContract.RawContacts._ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+                arrayOf(rawContactId.toString()),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
+                    if (idx >= 0) cursor.getLong(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun setAggregationException(rawId: Long, otherRawIds: List<Long>, type: Int) {
+        if (otherRawIds.isEmpty()) return
+        val ops = ArrayList<ContentProviderOperation>(otherRawIds.size)
+        otherRawIds.forEach { otherId ->
+            val id1 = minOf(rawId, otherId)
+            val id2 = maxOf(rawId, otherId)
+            ops.add(
+                ContentProviderOperation.newUpdate(ContactsContract.AggregationExceptions.CONTENT_URI)
+                    .withValue(ContactsContract.AggregationExceptions.TYPE, type)
+                    .withValue(ContactsContract.AggregationExceptions.RAW_CONTACT_ID1, id1)
+                    .withValue(ContactsContract.AggregationExceptions.RAW_CONTACT_ID2, id2)
+                    .build()
+            )
+        }
+        runCatching { resolver.applyBatch(ContactsContract.AUTHORITY, ops) }
     }
 
     private fun isRawContactActive(rawContactId: Long): Boolean {

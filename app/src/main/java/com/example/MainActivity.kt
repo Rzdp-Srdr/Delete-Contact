@@ -188,6 +188,19 @@ fun AutoContactCleanerRoot(
         runCatching { context.startActivity(intent) }
     }
 
+    val openTelegram: () -> Unit = {
+        val pm = context.packageManager
+        val launchIntent = pm.getLaunchIntentForPackage("org.telegram.messenger")
+            ?: pm.getLaunchIntentForPackage("org.telegram.messenger.web")
+            ?: pm.getLaunchIntentForPackage("org.thunderdog.challegram")
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(launchIntent) }
+        } else {
+            openSyncSettings()
+        }
+    }
+
     val openPhoneContact: (Long) -> Unit = { contactId ->
         val uri = ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contactId)
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -365,6 +378,7 @@ fun AutoContactCleanerRoot(
                             onAllowBackgroundUse = requestBatteryExemption,
                             onNavigateToDuplicates = { navigateTo(AppRoute.Duplicates) },
                             onOpenSyncSettings = openSyncSettings,
+                            onOpenTelegram = openTelegram,
                             onDismissBanner = viewModel::dismissBanner
                         )
                     }
@@ -384,6 +398,7 @@ fun AutoContactCleanerRoot(
                             onSaveEditedContact = viewModel::saveEditedContact,
                             onOpenPhoneContact = openPhoneContact,
                             onOpenSyncSettings = openSyncSettings,
+                            onOpenTelegram = openTelegram,
                             onGrantPermissions = requestAllPermissions,
                             onOpenAppSettings = openAppSettings,
                             onDismissBanner = viewModel::dismissBanner

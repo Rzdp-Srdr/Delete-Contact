@@ -84,6 +84,7 @@ fun DashboardScreen(
     onAllowBackgroundUse: () -> Unit,
     onNavigateToDuplicates: () -> Unit,
     onOpenSyncSettings: () -> Unit,
+    onOpenTelegram: () -> Unit,
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -349,7 +350,11 @@ fun DashboardScreen(
                         remainingContacts = activeOutcome.remainingContacts,
                         lockedCount = activeOutcome.lockedCount,
                         actionLabel = activeOutcome.actionLabel,
-                        onOpenSyncSettings = onOpenSyncSettings
+                        failureReason = activeOutcome.failureReason,
+                        lockedSources = activeOutcome.lockedSources,
+                        onOpenSyncSettings = onOpenSyncSettings,
+                        onOpenAppPermissions = onOpenAppSettings,
+                        onOpenTelegram = onOpenTelegram
                     )
                 }
             } else if (settings.lastRunRemovedCount > 0) {
@@ -360,7 +365,9 @@ fun DashboardScreen(
                         totalContactsBefore = settings.lastRunTotalBefore,
                         remainingContacts = settings.lastRunRemainingAfter.takeIf { it > 0 } ?: settings.lastTotalContacts,
                         actionLabel = "duplicate entries",
-                        onOpenSyncSettings = onOpenSyncSettings
+                        onOpenSyncSettings = onOpenSyncSettings,
+                        onOpenAppPermissions = onOpenAppSettings,
+                        onOpenTelegram = onOpenTelegram
                     )
                 }
             }

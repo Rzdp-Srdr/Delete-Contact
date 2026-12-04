@@ -102,12 +102,15 @@ data class CleanOutcomeSummary(
     val targetCount: Int,
     val totalContactsBefore: Int,
     val remainingContacts: Int,
-    val actionLabel: String
+    val actionLabel: String,
+    val failureReason: String? = null,
+    val lockedSources: List<StorageSourceType> = emptyList()
 )
 
 data class DeleteBatchResult(
     val deletedRawIds: Set<Long>,
-    val lockedRawIds: Set<Long>
+    val lockedRawIds: Set<Long>,
+    val failureReason: String? = null
 ) {
     val deletedCount: Int get() = deletedRawIds.size
     val lockedCount: Int get() = lockedRawIds.size
@@ -133,6 +136,8 @@ data class ScanResult(
     val detectedBeforeCleanCount: Int,
     val duplicatesRemovedCount: Int,
     val lockedCount: Int = 0,
+    val failureReason: String? = null,
+    val lockedSources: List<StorageSourceType> = emptyList(),
     val scanTimestampMs: Long
 )
 

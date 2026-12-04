@@ -211,13 +211,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         targetCount = result.detectedBeforeCleanCount,
                         totalContactsBefore = result.totalContactsBefore,
                         remainingContacts = result.totalContacts,
-                        actionLabel = "duplicate entries"
+                        actionLabel = "duplicate entries",
+                        failureReason = result.failureReason,
+                        lockedSources = result.lockedSources
                     )
                 } else {
                     _uiState.value.lastCleanOutcome
                 }
                 val lockedSuffix = if (result.lockedCount > 0) {
-                    " • ${result.lockedCount} OS read-only (account synced)"
+                    " • ${result.lockedCount} OS-locked (${result.failureReason ?: "account read-only"})"
                 } else {
                     ""
                 }
@@ -225,7 +227,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     result.duplicatesRemovedCount > 0 ->
                         "Cleaned ${result.duplicatesRemovedCount} out of ${result.detectedBeforeCleanCount} duplicates (from ${result.totalContactsBefore} contacts • ${result.totalContacts} remaining)$lockedSuffix."
                     result.lockedCount > 0 ->
-                        "0 / ${result.detectedBeforeCleanCount} deleted — ${result.lockedCount} entries are OS read-only by app sync (e.g. Telegram/WhatsApp)."
+                        "0 / ${result.detectedBeforeCleanCount} deleted — ${result.lockedCount} blocked by Android OS (${result.failureReason ?: "read-only sync"})."
                     result.duplicatesDetectedCount > 0 && !autoClean ->
                         "Found ${result.duplicatesDetectedCount} duplicate entries out of ${result.totalContacts} contacts ready for your review."
                     else ->
@@ -333,7 +335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 outcome to refreshed
             }.onSuccess { (outcome, refreshed) ->
                 val lockedSuffix = if (outcome.lockedCount > 0) {
-                    " • ${outcome.lockedCount} OS read-only (account synced)"
+                    " • ${outcome.lockedCount} blocked by OS (${outcome.failureReason ?: "account read-only"})"
                 } else {
                     ""
                 }
@@ -463,7 +465,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 outcome to refreshed
             }.onSuccess { (outcome, refreshed) ->
                 val lockedSuffix = if (outcome.lockedCount > 0) {
-                    " • ${outcome.lockedCount} OS read-only (account synced)"
+                    " • ${outcome.lockedCount} blocked by OS (${outcome.failureReason ?: "account read-only"})"
                 } else {
                     ""
                 }

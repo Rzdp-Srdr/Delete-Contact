@@ -6,6 +6,7 @@ import com.example.data.CleaningProgress
 import com.example.data.ContactEditDraft
 import com.example.data.DuplicateGroup
 import com.example.data.ScanResult
+import com.example.data.StorageSourceType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -111,6 +112,8 @@ class DuplicateCleanerEngine(
             var processedCount = 0
             var removedCount = 0
             var lockedCount = 0
+            var firstFailureReason: String? = null
+            val lockedSources = LinkedHashSet<StorageSourceType>()
 
             if (cleanDuplicates && groups.isNotEmpty()) {
                 val safeTarget = targetDuplicateCount.coerceAtLeast(1)
@@ -141,6 +144,12 @@ class DuplicateCleanerEngine(
                         processedCount += group.deleteRawIds.size
                         removedCount += batchOutcome.deletedCount
                         lockedCount += batchOutcome.lockedCount
+                        if (firstFailureReason == null && batchOutcome.failureReason != null) {
+                            firstFailureReason = batchOutcome.failureReason
+                        }
+                        batchOutcome.lockedRawIds.forEach { id ->
+                            rawLookup[id]?.storageLocation?.type?.let { lockedSources.add(it) }
+                        }
                     }
                     onProgress?.invoke(
                         CleaningProgress(
@@ -208,6 +217,8 @@ class DuplicateCleanerEngine(
                 detectedBeforeCleanCount = targetDuplicateCount,
                 duplicatesRemovedCount = removedCount,
                 lockedCount = lockedCount,
+                failureReason = firstFailureReason,
+                lockedSources = lockedSources.toList(),
                 scanTimestampMs = now
             )
         }
@@ -244,6 +255,8 @@ class DuplicateCleanerEngine(
             var processedCount = 0
             var removedCount = 0
             var lockedCount = 0
+            var firstFailureReason: String? = null
+            val lockedSources = LinkedHashSet<StorageSourceType>()
             lastSelfWriteTimestampMs = System.currentTimeMillis()
             for (group in groups) {
                 val keep = group.keepEntry ?: continue
@@ -259,6 +272,12 @@ class DuplicateCleanerEngine(
                 processedCount += group.deleteRawIds.size
                 removedCount += outcome.deletedCount
                 lockedCount += outcome.lockedCount
+                if (firstFailureReason == null && outcome.failureReason != null) {
+                    firstFailureReason = outcome.failureReason
+                }
+                outcome.lockedRawIds.forEach { id ->
+                    rawLookup[id]?.storageLocation?.type?.let { lockedSources.add(it) }
+                }
                 onProgress?.invoke(
                     CleaningProgress(
                         phaseLabel = "Cleaning $processedCount / $targetCount ($removedCount deleted)…",
@@ -307,7 +326,9 @@ class DuplicateCleanerEngine(
                 targetCount = targetCount,
                 totalContactsBefore = totalContactsBefore,
                 remainingContacts = remainingContacts,
-                actionLabel = "duplicate entries"
+                actionLabel = "duplicate entries",
+                failureReason = firstFailureReason,
+                lockedSources = lockedSources.toList()
             )
         }
     }
@@ -344,6 +365,8 @@ class DuplicateCleanerEngine(
             var processedCount = 0
             var removedTotal = 0
             var lockedTotal = 0
+            var firstFailureReason: String? = null
+            val lockedSources = LinkedHashSet<StorageSourceType>()
             lastSelfWriteTimestampMs = System.currentTimeMillis()
             distinctIds.chunked(5).forEach { chunk ->
                 val batchOutcome = contactsRepo.deleteRawContactsWithFallback(
@@ -355,6 +378,12 @@ class DuplicateCleanerEngine(
                 processedCount += chunk.size
                 removedTotal += batchOutcome.deletedCount
                 lockedTotal += batchOutcome.lockedCount
+                if (firstFailureReason == null && batchOutcome.failureReason != null) {
+                    firstFailureReason = batchOutcome.failureReason
+                }
+                batchOutcome.lockedRawIds.forEach { id ->
+                    rawLookup[id]?.storageLocation?.type?.let { lockedSources.add(it) }
+                }
                 onProgress?.invoke(
                     CleaningProgress(
                         phaseLabel = "Deleting $processedCount / $targetCount ($removedTotal deleted)…",
@@ -403,7 +432,9 @@ class DuplicateCleanerEngine(
                 targetCount = targetCount,
                 totalContactsBefore = totalContactsBefore,
                 remainingContacts = remainingContacts,
-                actionLabel = "marked contacts"
+                actionLabel = "marked contacts",
+                failureReason = firstFailureReason,
+                lockedSources = lockedSources.toList()
             )
         }
     }

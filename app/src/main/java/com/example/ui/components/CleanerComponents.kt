@@ -476,7 +476,11 @@ fun CleanOutcomeSummaryCard(
     remainingContacts: Int,
     lockedCount: Int = 0,
     actionLabel: String = "duplicate entries",
+    failureReason: String? = null,
+    lockedSources: List<StorageSourceType> = emptyList(),
     onOpenSyncSettings: (() -> Unit)? = null,
+    onOpenAppPermissions: (() -> Unit)? = null,
+    onOpenTelegram: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (cleanedCount <= 0 && lockedCount <= 0) return
@@ -542,33 +546,88 @@ fun CleanOutcomeSummaryCard(
         )
         if (lockedCount > 0) {
             Spacer(modifier = Modifier.height(10.dp))
+            val sourceLabel = if (lockedSources.isNotEmpty()) {
+                lockedSources.joinToString(", ") { it.displayName }
+            } else {
+                "synced accounts (e.g. Telegram/WhatsApp)"
+            }
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = AmberSurfaceTint.copy(alpha = 0.7f),
                 border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.35f))
             ) {
-                Column(modifier = Modifier.padding(10.dp)) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = "$lockedCount entries are OS read-only (e.g. Telegram or WhatsApp sync) and cannot be deleted directly by third-party apps. Turn off contact sync in those apps or manage them in Account Sync Settings.",
+                        text = "$lockedCount entries from $sourceLabel were blocked by Android OS as read-only. In Telegram, disable Settings → Privacy & Security → Sync Contacts → Delete Synced Contacts; or on Xiaomi/Vivo/Oppo check App Permissions → Modify & Delete Contacts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = AmberWarning
                     )
-                    if (onOpenSyncSettings != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                    if (!failureReason.isNullOrBlank()) {
+                        Text(
+                            text = "OS detail: $failureReason",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (StorageSourceType.TELEGRAM in lockedSources && onOpenTelegram != null) {
                         OutlinedButton(
-                            onClick = onOpenSyncSettings,
+                            onClick = onOpenTelegram,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(42.dp)
-                                .testTag("open_sync_settings_button"),
+                                .testTag("open_telegram_button"),
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
                         ) {
                             Text(
-                                text = "Open Account Sync Settings",
+                                text = "Open Telegram (Disable Sync Contacts)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = AmberWarning
                             )
+                        }
+                    }
+                    if (onOpenSyncSettings != null || onOpenAppPermissions != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onOpenSyncSettings != null) {
+                                OutlinedButton(
+                                    onClick = onOpenSyncSettings,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(42.dp)
+                                        .testTag("open_sync_settings_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
+                                ) {
+                                    Text(
+                                        text = "Sync Settings",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AmberWarning
+                                    )
+                                }
+                            }
+                            if (onOpenAppPermissions != null) {
+                                OutlinedButton(
+                                    onClick = onOpenAppPermissions,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(42.dp)
+                                        .testTag("open_permissions_shortcut_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
+                                ) {
+                                    Text(
+                                        text = "App Permissions",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AmberWarning
+                                    )
+                                }
+                            }
                         }
                     }
                 }
