@@ -10,7 +10,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AutoCleanerApplication
+import com.example.data.CleanOutcomeSummary
 import com.example.data.CleanerSettingsState
+import com.example.data.CleaningProgress
+import com.example.data.ContactEditDraft
 import com.example.data.DuplicateGroup
 import com.example.data.ExcludedContactDisplay
 import com.example.data.PreferredKeepRule
@@ -32,8 +35,8 @@ data class MainUiState(
     val isIgnoringBatteryOptimizations: Boolean = false,
     val isScanning: Boolean = false,
     val scanProgress: Float = 0f,
-    val cleaningProgress: com.example.data.CleaningProgress? = null,
-    val lastCleanOutcome: com.example.data.CleanOutcomeSummary? = null,
+    val cleaningProgress: CleaningProgress? = null,
+    val lastCleanOutcome: CleanOutcomeSummary? = null,
     val duplicateGroups: List<DuplicateGroup> = emptyList(),
     val storageBreakdown: List<StorageSourceSummary> = emptyList(),
     val allRawContacts: List<RawContactRecord> = emptyList(),
@@ -61,6 +64,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.settingsFlow.collect { settings ->
                 _uiState.update { it.copy(settings = settings) }
+                app.syncPermanentMonitorNotification(settings)
                 if (_uiState.value.hasContactsPermission) {
                     refreshExcludedContacts(settings.excludedContactIds)
                 }
@@ -93,6 +97,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isIgnoringBatteryOptimizations = batteryExempt
             )
         }
+        app.syncPermanentMonitorNotification(_uiState.value.settings)
         if (contactsGranted) {
             app.registerObserverIfPermitted()
             if (!previouslyGranted || _uiState.value.allRawContacts.isEmpty()) {
@@ -173,25 +178,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             runCatching {
-                cleanerEngine.scanAndClean(cleanDuplicates = autoClean) { progress ->
-                    _uiState.update {
-                        it.copy(
-                            scanProgress = progress.fraction,
-                            cleaningProgress = progress
-                        )
+                try {
+                    cleanerEngine.scanAndClean(cleanDuplicates = autoClean) { progress ->
+                        _uiState.update {
+                            it.copy(
+                                scanProgress = progress.fraction,
+                                cleaningProgress = progress
+                            )
+                        }
+                        if (autoClean && _uiState.value.settings.notificationsEnabled && progress.targetCount > 0) {
+                            notifier.updateLiveCleaningProgress(progress)
+                        }
                     }
+                } finally {
+                    notifier.cancelLiveProgressNotification()
                 }
             }.onSuccess { result ->
-                if (result.duplicatesRemovedCount > 0 && _uiState.value.settings.notificationsEnabled) {
+                if ((result.duplicatesRemovedCount > 0 || result.lockedCount > 0) &&
+                    _uiState.value.settings.notificationsEnabled
+                ) {
                     notifier.notifyDuplicatesCleaned(
                         removedCount = result.duplicatesRemovedCount,
                         targetCount = result.detectedBeforeCleanCount,
-                        totalContactsBefore = result.totalContactsBefore
+                        totalContactsBefore = result.totalContactsBefore,
+                        lockedCount = result.lockedCount
                     )
                 }
-                val outcome = if (result.duplicatesRemovedCount > 0) {
-                    com.example.data.CleanOutcomeSummary(
+                val outcome = if (result.duplicatesRemovedCount > 0 || result.lockedCount > 0) {
+                    CleanOutcomeSummary(
                         cleanedCount = result.duplicatesRemovedCount,
+                        lockedCount = result.lockedCount,
                         targetCount = result.detectedBeforeCleanCount,
                         totalContactsBefore = result.totalContactsBefore,
                         remainingContacts = result.totalContacts,
@@ -200,9 +216,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     _uiState.value.lastCleanOutcome
                 }
+                val lockedSuffix = if (result.lockedCount > 0) {
+                    " • ${result.lockedCount} OS read-only (account synced)"
+                } else {
+                    ""
+                }
                 val message = when {
                     result.duplicatesRemovedCount > 0 ->
-                        "Cleaned ${result.duplicatesRemovedCount} out of ${result.detectedBeforeCleanCount} duplicates (from ${result.totalContactsBefore} contacts • ${result.totalContacts} remaining)."
+                        "Cleaned ${result.duplicatesRemovedCount} out of ${result.detectedBeforeCleanCount} duplicates (from ${result.totalContactsBefore} contacts • ${result.totalContacts} remaining)$lockedSuffix."
+                    result.lockedCount > 0 ->
+                        "0 / ${result.detectedBeforeCleanCount} deleted — ${result.lockedCount} entries are OS read-only by app sync (e.g. Telegram/WhatsApp)."
                     result.duplicatesDetectedCount > 0 && !autoClean ->
                         "Found ${result.duplicatesDetectedCount} duplicate entries out of ${result.totalContacts} contacts ready for your review."
                     else ->
@@ -220,7 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         manualDeleteRawIds = emptySet(),
                         manualSavedRawId = null,
                         statusBannerMessage = message,
-                        statusBannerIsError = false
+                        statusBannerIsError = result.duplicatesRemovedCount == 0 && result.lockedCount > 0
                     )
                 }
             }.onFailure { err ->
@@ -275,30 +298,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (groups.isEmpty() || _uiState.value.isScanning) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true, scanProgress = 0.1f, cleaningProgress = null) }
+            _uiState.update { it.copy(isScanning = true, scanProgress = 0.05f, cleaningProgress = null) }
             runCatching {
-                val outcome = cleanerEngine.cleanSelectedGroups(groups) { progress ->
-                    _uiState.update {
-                        it.copy(
-                            scanProgress = progress.fraction * 0.8f,
-                            cleaningProgress = progress
-                        )
+                val outcome = try {
+                    cleanerEngine.cleanSelectedGroups(groups) { progress ->
+                        _uiState.update {
+                            it.copy(
+                                scanProgress = progress.fraction * 0.85f,
+                                cleaningProgress = progress
+                            )
+                        }
+                        if (_uiState.value.settings.notificationsEnabled) {
+                            notifier.updateLiveCleaningProgress(progress)
+                        }
                     }
+                } finally {
+                    notifier.cancelLiveProgressNotification()
                 }
-                if (outcome.cleanedCount > 0 && _uiState.value.settings.notificationsEnabled) {
+                if ((outcome.cleanedCount > 0 || outcome.lockedCount > 0) &&
+                    _uiState.value.settings.notificationsEnabled
+                ) {
                     notifier.notifyDuplicatesCleaned(
                         removedCount = outcome.cleanedCount,
                         targetCount = outcome.targetCount,
-                        totalContactsBefore = outcome.totalContactsBefore
+                        totalContactsBefore = outcome.totalContactsBefore,
+                        lockedCount = outcome.lockedCount
                     )
                 }
                 val refreshed = cleanerEngine.scanOnly { p ->
                     _uiState.update {
-                        it.copy(scanProgress = 0.8f + p.fraction * 0.2f)
+                        it.copy(scanProgress = 0.85f + p.fraction * 0.15f)
                     }
                 }
                 outcome to refreshed
             }.onSuccess { (outcome, refreshed) ->
+                val lockedSuffix = if (outcome.lockedCount > 0) {
+                    " • ${outcome.lockedCount} OS read-only (account synced)"
+                } else {
+                    ""
+                }
                 _uiState.update {
                     it.copy(
                         isScanning = false,
@@ -308,8 +346,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         duplicateGroups = refreshed.duplicateGroups,
                         storageBreakdown = refreshed.storageBreakdown,
                         allRawContacts = refreshed.allRawContacts,
-                        statusBannerMessage = "Cleaned ${outcome.cleanedCount} out of ${outcome.targetCount} duplicates (from ${outcome.totalContactsBefore} contacts • ${outcome.remainingContacts} remaining).",
-                        statusBannerIsError = false
+                        statusBannerMessage = "Cleaned ${outcome.cleanedCount} out of ${outcome.targetCount} duplicates (from ${outcome.totalContactsBefore} contacts • ${outcome.remainingContacts} remaining)$lockedSuffix.",
+                        statusBannerIsError = outcome.cleanedCount == 0 && outcome.lockedCount > 0
                     )
                 }
             }.onFailure { err ->
@@ -390,30 +428,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (toDelete.isEmpty() || _uiState.value.isScanning) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true, scanProgress = 0.1f, cleaningProgress = null) }
+            _uiState.update { it.copy(isScanning = true, scanProgress = 0.05f, cleaningProgress = null) }
             runCatching {
-                val outcome = cleanerEngine.deleteMarkedContacts(toDelete) { progress ->
-                    _uiState.update {
-                        it.copy(
-                            scanProgress = progress.fraction * 0.8f,
-                            cleaningProgress = progress
-                        )
+                val outcome = try {
+                    cleanerEngine.deleteMarkedContacts(toDelete) { progress ->
+                        _uiState.update {
+                            it.copy(
+                                scanProgress = progress.fraction * 0.85f,
+                                cleaningProgress = progress
+                            )
+                        }
+                        if (_uiState.value.settings.notificationsEnabled) {
+                            notifier.updateLiveCleaningProgress(progress)
+                        }
                     }
+                } finally {
+                    notifier.cancelLiveProgressNotification()
                 }
-                if (outcome.cleanedCount > 0 && _uiState.value.settings.notificationsEnabled) {
+                if ((outcome.cleanedCount > 0 || outcome.lockedCount > 0) &&
+                    _uiState.value.settings.notificationsEnabled
+                ) {
                     notifier.notifyDuplicatesCleaned(
                         removedCount = outcome.cleanedCount,
                         targetCount = outcome.targetCount,
-                        totalContactsBefore = outcome.totalContactsBefore
+                        totalContactsBefore = outcome.totalContactsBefore,
+                        lockedCount = outcome.lockedCount
                     )
                 }
                 val refreshed = cleanerEngine.scanOnly { p ->
                     _uiState.update {
-                        it.copy(scanProgress = 0.8f + p.fraction * 0.2f)
+                        it.copy(scanProgress = 0.85f + p.fraction * 0.15f)
                     }
                 }
                 outcome to refreshed
             }.onSuccess { (outcome, refreshed) ->
+                val lockedSuffix = if (outcome.lockedCount > 0) {
+                    " • ${outcome.lockedCount} OS read-only (account synced)"
+                } else {
+                    ""
+                }
                 _uiState.update {
                     it.copy(
                         isScanning = false,
@@ -425,8 +478,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         allRawContacts = refreshed.allRawContacts,
                         manualDeleteRawIds = emptySet(),
                         manualSavedRawId = null,
-                        statusBannerMessage = "Cleaned ${outcome.cleanedCount} out of ${outcome.targetCount} marked contacts (from ${outcome.totalContactsBefore} contacts • ${outcome.remainingContacts} remaining).",
-                        statusBannerIsError = false
+                        statusBannerMessage = "Deleted ${outcome.cleanedCount} out of ${outcome.targetCount} marked contacts (from ${outcome.totalContactsBefore} contacts • ${outcome.remainingContacts} remaining)$lockedSuffix.",
+                        statusBannerIsError = outcome.cleanedCount == 0 && outcome.lockedCount > 0
                     )
                 }
             }.onFailure { err ->
@@ -442,6 +495,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveEditedContact(draft: ContactEditDraft) {
+        if (!hasContactsPermission() || _uiState.value.isScanning) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanning = true, scanProgress = 0.25f) }
+            val result = cleanerEngine.updateContact(draft)
+            result.onSuccess {
+                runCatching { cleanerEngine.scanOnly() }
+                    .onSuccess { refreshed ->
+                        _uiState.update { state ->
+                            state.copy(
+                                isScanning = false,
+                                scanProgress = 1f,
+                                cleaningProgress = null,
+                                duplicateGroups = refreshed.duplicateGroups,
+                                storageBreakdown = refreshed.storageBreakdown,
+                                allRawContacts = refreshed.allRawContacts,
+                                statusBannerMessage = "Saved changes for \"${draft.displayName.ifBlank { "Contact" }}\" to your phone contacts.",
+                                statusBannerIsError = false
+                            )
+                        }
+                    }
+                    .onFailure {
+                        _uiState.update {
+                            it.copy(
+                                isScanning = false,
+                                scanProgress = 1f,
+                                cleaningProgress = null,
+                                statusBannerMessage = "Contact changes saved to phone.",
+                                statusBannerIsError = false
+                            )
+                        }
+                    }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isScanning = false,
+                        scanProgress = 0f,
+                        cleaningProgress = null,
+                        statusBannerMessage = "Could not save edits (entry may be OS read-only): ${err.localizedMessage ?: "Permission denied"}",
+                        statusBannerIsError = true
+                    )
+                }
+            }
+        }
+    }
+
     fun setAutoCleanEnabled(enabled: Boolean) {
         viewModelScope.launch { prefsRepo.setAutoCleanEnabled(enabled) }
     }
@@ -450,6 +549,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setBackgroundMonitoringEnabled(enabled)
             val updated = prefsRepo.getCurrentSettings()
+            app.syncPermanentMonitorNotification(updated)
             monitorManager.syncSchedule(updated, resetTimer = true)
         }
     }
@@ -466,6 +566,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefsRepo.setScanIntervalMinutes(minutes)
             val updated = prefsRepo.getCurrentSettings()
+            app.syncPermanentMonitorNotification(updated)
             monitorManager.syncSchedule(updated, resetTimer = true)
         }
     }
@@ -475,7 +576,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefsRepo.setNotificationsEnabled(enabled) }
+        viewModelScope.launch {
+            prefsRepo.setNotificationsEnabled(enabled)
+            val updated = prefsRepo.getCurrentSettings()
+            app.syncPermanentMonitorNotification(updated)
+        }
     }
 
     fun addExcludedContactByUri(uri: Uri) {

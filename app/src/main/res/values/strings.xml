@@ -3,6 +3,7 @@
     <string name="nav_dashboard">Dashboard</string>
     <string name="nav_duplicates">Duplicates</string>
     <string name="nav_settings">Settings</string>
+    <string name="nav_credits">Credits</string>
     <string name="action_scan_now">Scan Now</string>
     <string name="action_scanning">Scanning Contacts…</string>
     <string name="action_grant_permissions">Grant Permissions</string>
@@ -10,5 +11,10 @@
     <string name="action_allow_background">Allow Background Use</string>
     <string name="notification_channel_name">Duplicate Cleanup Alerts</string>
     <string name="notification_channel_desc">Notifies when duplicate contacts are detected and cleaned automatically.</string>
+    <string name="notification_channel_ongoing_name">Background Monitor Status</string>
+    <string name="notification_channel_ongoing_desc">Persistent status showing that automatic background duplicate monitoring is active.</string>
+    <string name="notification_channel_progress_name">Live Cleanup Progress</string>
+    <string name="notification_channel_progress_desc">Live progress indicator while duplicate contacts are being scanned and cleaned.</string>
     <string name="notification_cleaned_title">Duplicate contacts detected and cleaned successfully.</string>
+    <string name="welcome_popup_message">Thanks to choosing us. This app has been developed by Raj.</string>
 </resources>

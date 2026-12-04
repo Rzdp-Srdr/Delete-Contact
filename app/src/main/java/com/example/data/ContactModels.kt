@@ -49,7 +49,8 @@ data class RawContactRecord(
     val notes: List<String>,
     val organization: String?,
     val jobTitle: String?,
-    val photoDataId: Long?
+    val photoDataId: Long?,
+    val isReadOnly: Boolean = false
 ) {
     val hasPhoto: Boolean get() = photoDataId != null
     val richnessScore: Int
@@ -87,7 +88,9 @@ data class StorageSourceSummary(
 
 data class CleaningProgress(
     val phaseLabel: String,
+    val processedCount: Int,
     val cleanedCount: Int,
+    val lockedCount: Int,
     val targetCount: Int,
     val totalContacts: Int,
     val fraction: Float
@@ -95,10 +98,28 @@ data class CleaningProgress(
 
 data class CleanOutcomeSummary(
     val cleanedCount: Int,
+    val lockedCount: Int,
     val targetCount: Int,
     val totalContactsBefore: Int,
     val remainingContacts: Int,
     val actionLabel: String
+)
+
+data class DeleteBatchResult(
+    val deletedRawIds: Set<Long>,
+    val lockedRawIds: Set<Long>
+) {
+    val deletedCount: Int get() = deletedRawIds.size
+    val lockedCount: Int get() = lockedRawIds.size
+}
+
+data class ContactEditDraft(
+    val rawContactId: Long,
+    val displayName: String,
+    val phones: List<String>,
+    val emails: List<String>,
+    val organization: String,
+    val notes: String
 )
 
 data class ScanResult(
@@ -111,6 +132,7 @@ data class ScanResult(
     val duplicatesDetectedCount: Int,
     val detectedBeforeCleanCount: Int,
     val duplicatesRemovedCount: Int,
+    val lockedCount: Int = 0,
     val scanTimestampMs: Long
 )
 

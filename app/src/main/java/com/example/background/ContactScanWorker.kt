@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.AutoCleanerApplication
+import com.example.data.CleaningProgress
 
 class ContactScanWorker(
     appContext: Context,
@@ -19,6 +20,11 @@ class ContactScanWorker(
         val trigger = inputData.getString(KEY_TRIGGER) ?: TRIGGER_INTERVAL
 
         if (!settings.backgroundMonitoringEnabled) {
+            app.notifier.showOrCancelPermanentMonitorNotification(
+                enabled = false,
+                intervalMinutes = settings.scanIntervalMinutes,
+                hasContactsPermission = false
+            )
             return Result.success()
         }
 
@@ -30,8 +36,15 @@ class ContactScanWorker(
             applicationContext,
             Manifest.permission.WRITE_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
+        val hasContactsPermission = hasRead && hasWrite
 
-        if (hasRead && hasWrite) {
+        app.notifier.showOrCancelPermanentMonitorNotification(
+            enabled = true,
+            intervalMinutes = settings.scanIntervalMinutes,
+            hasContactsPermission = hasContactsPermission
+        )
+
+        if (hasContactsPermission) {
             val skipDueToSelfWrite = trigger == TRIGGER_CONTENT_CHANGE &&
                 app.cleanerEngine.isWithinSelfWriteCooldown()
 
@@ -41,14 +54,43 @@ class ContactScanWorker(
                     else -> settings.scanIntervalMinutes > 0
                 }
                 if (shouldRun) {
-                    val result = app.cleanerEngine.scanAndClean(
-                        cleanDuplicates = settings.autoCleanEnabled
-                    )
-                    if (result.duplicatesRemovedCount > 0 && settings.notificationsEnabled) {
+                    runCatching {
+                        setForeground(
+                            app.notifier.createForegroundInfo(
+                                CleaningProgress(
+                                    phaseLabel = "Scanning contacts for duplicates…",
+                                    processedCount = 0,
+                                    cleanedCount = 0,
+                                    lockedCount = 0,
+                                    targetCount = 0,
+                                    totalContacts = 0,
+                                    fraction = 0.05f
+                                )
+                            )
+                        )
+                    }
+
+                    val result = try {
+                        app.cleanerEngine.scanAndClean(
+                            cleanDuplicates = settings.autoCleanEnabled,
+                            onProgress = { progress ->
+                                if (settings.notificationsEnabled) {
+                                    app.notifier.updateLiveCleaningProgress(progress)
+                                }
+                            }
+                        )
+                    } finally {
+                        app.notifier.cancelLiveProgressNotification()
+                    }
+
+                    if ((result.duplicatesRemovedCount > 0 || result.lockedCount > 0) &&
+                        settings.notificationsEnabled
+                    ) {
                         app.notifier.notifyDuplicatesCleaned(
                             removedCount = result.duplicatesRemovedCount,
                             targetCount = result.detectedBeforeCleanCount,
-                            totalContactsBefore = result.totalContactsBefore
+                            totalContactsBefore = result.totalContactsBefore,
+                            lockedCount = result.lockedCount
                         )
                     }
                 }
@@ -64,6 +106,12 @@ class ContactScanWorker(
         } else if (trigger == TRIGGER_CONTENT_CHANGE && settings.autoScanOnChangeEnabled) {
             app.monitorManager.armContentUriTrigger(replaceExisting = true)
         }
+
+        app.notifier.showOrCancelPermanentMonitorNotification(
+            enabled = true,
+            intervalMinutes = settings.scanIntervalMinutes,
+            hasContactsPermission = hasContactsPermission
+        )
 
         return Result.success()
     }

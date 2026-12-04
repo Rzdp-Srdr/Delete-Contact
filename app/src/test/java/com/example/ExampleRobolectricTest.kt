@@ -17,5 +17,9 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val appName = context.getString(R.string.app_name)
     assertEquals("Auto Contact Cleaner", appName)
+    assertEquals(
+      "Thanks to choosing us. This app has been developed by Raj.",
+      context.getString(R.string.welcome_popup_message)
+    )
   }
 }

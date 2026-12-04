@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.CleaningProgress
 import com.example.data.StorageSourceType
 import com.example.ui.theme.AmberSurfaceTint
 import com.example.ui.theme.AmberWarning
@@ -122,6 +124,42 @@ fun StorageSourceBadge(
                 color = fg,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun ReadOnlyStatusPill(
+    isReadOnly: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val bg = if (isReadOnly) AmberSurfaceTint else EmeraldSurfaceTint.copy(alpha = 0.7f)
+    val fg = if (isReadOnly) AmberWarning else EmeraldBright
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = bg,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.28f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (isReadOnly) {
+                Icon(
+                    imageVector = Icons.Filled.Lock,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(11.dp)
+                )
+            }
+            Text(
+                text = if (isReadOnly) "OS Read-Only" else "Editable",
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+                maxLines = 1
             )
         }
     }
@@ -353,7 +391,7 @@ fun StatusBanner(
 fun ScanProgressBanner(
     isScanning: Boolean,
     progress: Float,
-    cleaningProgress: com.example.data.CleaningProgress? = null
+    cleaningProgress: CleaningProgress? = null
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
@@ -386,21 +424,32 @@ fun ScanProgressBanner(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.width(8.dp))
+                val pct = (animatedProgress * 100).toInt()
                 val rightBadge = if (cleaningProgress != null && cleaningProgress.targetCount > 0) {
-                    "${cleaningProgress.cleanedCount} / ${cleaningProgress.targetCount} • ${(animatedProgress * 100).toInt()}%"
+                    "${cleaningProgress.processedCount} / ${cleaningProgress.targetCount} • $pct%"
                 } else {
-                    "${(animatedProgress * 100).toInt()}%"
+                    "$pct%"
                 }
                 Text(
                     text = rightBadge,
                     style = MaterialTheme.typography.labelMedium,
-                    color = EmeraldBright
+                    color = EmeraldBright,
+                    fontWeight = FontWeight.Bold
                 )
             }
-            if (cleaningProgress != null && cleaningProgress.totalContacts > 0) {
+            if (cleaningProgress != null && (cleaningProgress.totalContacts > 0 || cleaningProgress.lockedCount > 0)) {
                 Spacer(modifier = Modifier.height(4.dp))
+                val detailLine = buildString {
+                    if (cleaningProgress.totalContacts > 0) {
+                        append("Out of ${cleaningProgress.totalContacts} total contacts on device")
+                    }
+                    if (cleaningProgress.lockedCount > 0) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${cleaningProgress.lockedCount} OS-locked")
+                    }
+                }
                 Text(
-                    text = "Out of ${cleaningProgress.totalContacts} total contacts on device",
+                    text = detailLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -425,17 +474,23 @@ fun CleanOutcomeSummaryCard(
     targetCount: Int,
     totalContactsBefore: Int,
     remainingContacts: Int,
+    lockedCount: Int = 0,
     actionLabel: String = "duplicate entries",
+    onOpenSyncSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    if (cleanedCount <= 0) return
-    val safeTarget = targetCount.coerceAtLeast(cleanedCount).coerceAtLeast(1)
+    if (cleanedCount <= 0 && lockedCount <= 0) return
+    val safeTarget = targetCount.coerceAtLeast(cleanedCount + lockedCount).coerceAtLeast(1)
     val ratio = (cleanedCount.toFloat() / safeTarget.toFloat()).coerceIn(0f, 1f)
+    val allLocked = cleanedCount == 0 && lockedCount > 0
+    val accent = if (allLocked) AmberWarning else EmeraldBright
+    val tint = if (allLocked) AmberSurfaceTint.copy(alpha = 0.55f) else EmeraldSurfaceTint.copy(alpha = 0.55f)
+    val border = if (allLocked) AmberWarning.copy(alpha = 0.45f) else EmeraldPrimary.copy(alpha = 0.45f)
 
     CleanerCard(
         modifier = modifier.testTag("clean_outcome_summary_card"),
-        containerColor = EmeraldSurfaceTint.copy(alpha = 0.55f),
-        borderColor = EmeraldPrimary.copy(alpha = 0.45f)
+        containerColor = tint,
+        borderColor = border
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -448,22 +503,23 @@ fun CleanOutcomeSummaryCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.CheckCircle,
+                    imageVector = if (allLocked) Icons.Filled.WarningAmber else Icons.Filled.CheckCircle,
                     contentDescription = "Cleanup breakdown",
-                    tint = EmeraldBright,
+                    tint = accent,
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
                     text = "Cleaned $cleanedCount out of $safeTarget $actionLabel",
                     style = MaterialTheme.typography.titleSmall,
-                    color = EmeraldBright,
+                    color = accent,
                     fontWeight = FontWeight.Bold
                 )
             }
             Text(
                 text = "${(ratio * 100).toInt()}%",
                 style = MaterialTheme.typography.labelMedium,
-                color = EmeraldBright
+                color = accent,
+                fontWeight = FontWeight.Bold
             )
         }
         if (totalContactsBefore > 0) {
@@ -481,8 +537,42 @@ fun CleanOutcomeSummaryCard(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(CircleShape),
-            color = EmeraldBright,
+            color = accent,
             trackColor = NavyBorder
         )
+        if (lockedCount > 0) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = AmberSurfaceTint.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.35f))
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "$lockedCount entries are OS read-only (e.g. Telegram or WhatsApp sync) and cannot be deleted directly by third-party apps. Turn off contact sync in those apps or manage them in Account Sync Settings.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AmberWarning
+                    )
+                    if (onOpenSyncSettings != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onOpenSyncSettings,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .testTag("open_sync_settings_button"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "Open Account Sync Settings",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberWarning
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

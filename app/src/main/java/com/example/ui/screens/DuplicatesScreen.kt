@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
@@ -64,13 +65,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ContactEditDraft
 import com.example.data.DuplicateGroup
 import com.example.data.PreferredKeepRule
 import com.example.data.RawContactRecord
 import com.example.ui.MainUiState
 import com.example.ui.components.CleanOutcomeSummaryCard
 import com.example.ui.components.CleanerCard
+import com.example.ui.components.ContactEditorDialog
 import com.example.ui.components.PermissionRequiredCard
+import com.example.ui.components.ReadOnlyStatusPill
 import com.example.ui.components.ScanProgressBanner
 import com.example.ui.components.StatusBanner
 import com.example.ui.components.StorageSourceBadge
@@ -96,6 +100,9 @@ fun DuplicatesScreen(
     onDeselectVisibleFromDelete: (List<RawContactRecord>) -> Unit,
     onClearManualSelection: () -> Unit,
     onDeleteManuallyMarked: () -> Unit,
+    onSaveEditedContact: (ContactEditDraft) -> Unit,
+    onOpenPhoneContact: (Long) -> Unit,
+    onOpenSyncSettings: () -> Unit,
     onGrantPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -106,6 +113,7 @@ fun DuplicatesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var confirmCleanDuplicatesDialog by remember { mutableStateOf(false) }
     var confirmManualDeleteDialog by remember { mutableStateOf(false) }
+    var editingRecord by remember { mutableStateOf<RawContactRecord?>(null) }
 
     val totalGroupDeletions = uiState.duplicateGroups.sumOf { it.deleteRawIds.size }
     val storageLabels = remember(uiState.storageBreakdown) {
@@ -201,14 +209,16 @@ fun DuplicatesScreen(
                 }
             } else {
                 val outcome = uiState.lastCleanOutcome
-                if (outcome != null && outcome.cleanedCount > 0) {
+                if (outcome != null && (outcome.cleanedCount > 0 || outcome.lockedCount > 0)) {
                     Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         CleanOutcomeSummaryCard(
                             cleanedCount = outcome.cleanedCount,
                             targetCount = outcome.targetCount,
                             totalContactsBefore = outcome.totalContactsBefore,
                             remainingContacts = outcome.remainingContacts,
-                            actionLabel = outcome.actionLabel
+                            lockedCount = outcome.lockedCount,
+                            actionLabel = outcome.actionLabel,
+                            onOpenSyncSettings = onOpenSyncSettings
                         )
                     }
                 }
@@ -305,7 +315,8 @@ fun DuplicatesScreen(
                                 group = group,
                                 onSelectKeep = { keepRawId ->
                                     onSelectKeepInGroup(group.groupKey, keepRawId)
-                                }
+                                },
+                                onEditEntry = { entry -> editingRecord = entry }
                             )
                         }
                     }
@@ -483,7 +494,8 @@ fun DuplicatesScreen(
                             onToggleDelete = { onToggleManualDelete(record.rawContactId) },
                             onSaveOnlyThis = {
                                 onSelectAllExceptOneToSave(record.rawContactId, filteredManualContacts)
-                            }
+                            },
+                            onEditContact = { editingRecord = record }
                         )
                     }
                 }
@@ -604,12 +616,29 @@ fun DuplicatesScreen(
             }
         )
     }
+
+    val recordToEdit = editingRecord
+    if (recordToEdit != null) {
+        ContactEditorDialog(
+            record = recordToEdit,
+            onDismiss = { editingRecord = null },
+            onSave = { draft ->
+                editingRecord = null
+                onSaveEditedContact(draft)
+            },
+            onOpenInPhone = { contactId ->
+                editingRecord = null
+                onOpenPhoneContact(contactId)
+            }
+        )
+    }
 }
 
 @Composable
 private fun DuplicateGroupCard(
     group: DuplicateGroup,
-    onSelectKeep: (Long) -> Unit
+    onSelectKeep: (Long) -> Unit,
+    onEditEntry: (RawContactRecord) -> Unit
 ) {
     CleanerCard {
         Row(
@@ -666,10 +695,16 @@ private fun DuplicateGroupCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(4.dp))
-                            StorageSourceBadge(
-                                label = entry.storageLocation.label,
-                                sourceType = entry.storageLocation.type
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StorageSourceBadge(
+                                    label = entry.storageLocation.label,
+                                    sourceType = entry.storageLocation.type
+                                )
+                                ReadOnlyStatusPill(isReadOnly = entry.isReadOnly)
+                            }
                             if (entry.phones.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
@@ -690,7 +725,19 @@ private fun DuplicateGroupCard(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = { onEditEntry(entry) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("edit_duplicate_${entry.rawContactId}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit contact",
+                                tint = EmeraldBright,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (isKeep) EmeraldPrimary else CoralDelete.copy(alpha = 0.2f)
@@ -716,7 +763,8 @@ private fun ManualStorageContactRow(
     isMarkedDelete: Boolean,
     isSavedOne: Boolean,
     onToggleDelete: () -> Unit,
-    onSaveOnlyThis: () -> Unit
+    onSaveOnlyThis: () -> Unit,
+    onEditContact: () -> Unit
 ) {
     val border = when {
         isSavedOne -> EmeraldPrimary
@@ -749,10 +797,16 @@ private fun ManualStorageContactRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    StorageSourceBadge(
-                        label = record.storageLocation.label,
-                        sourceType = record.storageLocation.type
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StorageSourceBadge(
+                            label = record.storageLocation.label,
+                            sourceType = record.storageLocation.type
+                        )
+                        ReadOnlyStatusPill(isReadOnly = record.isReadOnly)
+                    }
                     if (record.phones.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -761,6 +815,19 @@ private fun ManualStorageContactRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+                IconButton(
+                    onClick = onEditContact,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("edit_storage_${record.rawContactId}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "Edit contact",
+                        tint = EmeraldBright,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
                 IconButton(
                     onClick = onToggleDelete,

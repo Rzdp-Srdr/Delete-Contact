@@ -96,4 +96,30 @@ class DuplicateDetectorTest {
         assertFalse(PhoneNormalizer.areNumbersCompatible("+12345678901", "+442345678901"))
         assertTrue(PhoneNormalizer.areNumbersCompatible("+919876543210", "09876543210"))
     }
+
+    @Test
+    fun deleteBatchResultTracksDeletedAndLockedCounts() {
+        val outcome = com.example.data.DeleteBatchResult(
+            deletedRawIds = setOf(10L, 11L, 12L),
+            lockedRawIds = setOf(20L, 21L)
+        )
+        assertEquals(3, outcome.deletedCount)
+        assertEquals(2, outcome.lockedCount)
+    }
+
+    @Test
+    fun contactEditDraftStoresUpdatedValues() {
+        val draft = com.example.data.ContactEditDraft(
+            rawContactId = 42L,
+            displayName = "Raj Sharma",
+            phones = listOf("+919876543210"),
+            emails = listOf("raj@example.com"),
+            organization = "Acme",
+            notes = "Primary contact"
+        )
+        assertEquals(42L, draft.rawContactId)
+        assertEquals("Raj Sharma", draft.displayName)
+        assertEquals(1, draft.phones.size)
+        assertEquals("Acme", draft.organization)
+    }
 }

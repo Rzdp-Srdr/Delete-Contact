@@ -83,6 +83,7 @@ fun DashboardScreen(
     onOpenAppSettings: () -> Unit,
     onAllowBackgroundUse: () -> Unit,
     onNavigateToDuplicates: () -> Unit,
+    onOpenSyncSettings: () -> Unit,
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -339,14 +340,16 @@ fun DashboardScreen(
 
             // Last Clean Summary ("Cleaned X out of Y • out of Z total contacts")
             val activeOutcome = uiState.lastCleanOutcome
-            if (activeOutcome != null && activeOutcome.cleanedCount > 0) {
+            if (activeOutcome != null && (activeOutcome.cleanedCount > 0 || activeOutcome.lockedCount > 0)) {
                 item {
                     CleanOutcomeSummaryCard(
                         cleanedCount = activeOutcome.cleanedCount,
                         targetCount = activeOutcome.targetCount,
                         totalContactsBefore = activeOutcome.totalContactsBefore,
                         remainingContacts = activeOutcome.remainingContacts,
-                        actionLabel = activeOutcome.actionLabel
+                        lockedCount = activeOutcome.lockedCount,
+                        actionLabel = activeOutcome.actionLabel,
+                        onOpenSyncSettings = onOpenSyncSettings
                     )
                 }
             } else if (settings.lastRunRemovedCount > 0) {
@@ -356,7 +359,8 @@ fun DashboardScreen(
                         targetCount = settings.lastRunTargetCount.coerceAtLeast(settings.lastRunRemovedCount),
                         totalContactsBefore = settings.lastRunTotalBefore,
                         remainingContacts = settings.lastRunRemainingAfter.takeIf { it > 0 } ?: settings.lastTotalContacts,
-                        actionLabel = "duplicate entries"
+                        actionLabel = "duplicate entries",
+                        onOpenSyncSettings = onOpenSyncSettings
                     )
                 }
             }

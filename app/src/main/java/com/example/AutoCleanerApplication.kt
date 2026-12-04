@@ -9,6 +9,7 @@ import com.example.background.BackgroundMonitorManager
 import com.example.background.CleaningNotifier
 import com.example.background.ContactChangeObserver
 import com.example.data.CleanerPreferencesRepository
+import com.example.data.CleanerSettingsState
 import com.example.engine.ContactsProviderRepository
 import com.example.engine.DuplicateCleanerEngine
 import kotlinx.coroutines.CoroutineScope
@@ -34,12 +35,26 @@ class AutoCleanerApplication : Application() {
             onContactsChanged = {
                 val settings = prefsRepo.getCurrentSettings()
                 if (settings.backgroundMonitoringEnabled && settings.autoScanOnChangeEnabled && hasContactsPermission()) {
-                    val result = cleanerEngine.scanAndClean(cleanDuplicates = settings.autoCleanEnabled)
-                    if (result.duplicatesRemovedCount > 0 && settings.notificationsEnabled) {
+                    val result = try {
+                        cleanerEngine.scanAndClean(
+                            cleanDuplicates = settings.autoCleanEnabled,
+                            onProgress = { progress ->
+                                if (settings.notificationsEnabled) {
+                                    notifier.updateLiveCleaningProgress(progress)
+                                }
+                            }
+                        )
+                    } finally {
+                        notifier.cancelLiveProgressNotification()
+                    }
+                    if ((result.duplicatesRemovedCount > 0 || result.lockedCount > 0) &&
+                        settings.notificationsEnabled
+                    ) {
                         notifier.notifyDuplicatesCleaned(
                             removedCount = result.duplicatesRemovedCount,
                             targetCount = result.detectedBeforeCleanCount,
-                            totalContactsBefore = result.totalContactsBefore
+                            totalContactsBefore = result.totalContactsBefore,
+                            lockedCount = result.lockedCount
                         )
                     }
                 }
@@ -52,11 +67,20 @@ class AutoCleanerApplication : Application() {
         notifier.ensureChannel()
         appScope.launch {
             val settings = prefsRepo.getCurrentSettings()
+            syncPermanentMonitorNotification(settings)
             monitorManager.syncSchedule(settings, resetTimer = false)
             if (hasContactsPermission()) {
                 contactChangeObserver.register()
             }
         }
+    }
+
+    fun syncPermanentMonitorNotification(settings: CleanerSettingsState) {
+        notifier.showOrCancelPermanentMonitorNotification(
+            enabled = settings.backgroundMonitoringEnabled,
+            intervalMinutes = settings.scanIntervalMinutes,
+            hasContactsPermission = hasContactsPermission()
+        )
     }
 
     fun registerObserverIfPermitted() {
@@ -65,7 +89,7 @@ class AutoCleanerApplication : Application() {
         }
     }
 
-    private fun hasContactsPermission(): Boolean {
+    fun hasContactsPermission(): Boolean {
         val read = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) ==
             PackageManager.PERMISSION_GRANTED
         val write = ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_CONTACTS) ==
