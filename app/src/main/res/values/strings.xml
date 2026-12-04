@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Auto Contact Cleaner</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_duplicates">Duplicates</string>
+    <string name="nav_settings">Settings</string>
+    <string name="action_scan_now">Scan Now</string>
+    <string name="action_scanning">Scanning Contacts…</string>
+    <string name="action_grant_permissions">Grant Permissions</string>
+    <string name="action_open_settings">Open Settings</string>
+    <string name="action_allow_background">Allow Background Use</string>
+    <string name="notification_channel_name">Duplicate Cleanup Alerts</string>
+    <string name="notification_channel_desc">Notifies when duplicate contacts are detected and cleaned automatically.</string>
+    <string name="notification_cleaned_title">Duplicate contacts detected and cleaned successfully.</string>
+</resources>

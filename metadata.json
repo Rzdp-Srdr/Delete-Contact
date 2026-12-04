@@ -1,0 +1,6 @@
+{
+  "name": "Auto Contact Cleaner",
+  "description": "Automatically detects, merges, and cleans duplicate contacts locally every 10 minutes without storing personal contact data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
